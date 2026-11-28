@@ -288,8 +288,10 @@ export interface CutoffClassRow {
 
 export interface CutoffLineResult {
   name: string
-  total: number | null
-  subject_ratio: number | null
+  total: number
+  ratio: number
+  subject_ratio: number
+  mode: 'above' | 'below'
   classes: CutoffClassRow[]
 }
 
@@ -306,14 +308,18 @@ export interface OverviewAnalytics {
     configured: boolean
     lines: {
       name: string
-      total: number | null
-      subject_ratio: number | null
+      total: number
+      ratio: number
+      subject_ratio: number
+      mode: 'above' | 'below'
       margin: number
       subject_margin: number
     }[]
     total: {
       line: string
       total: number
+      ratio: number
+      mode: 'above' | 'below'
       margin: number
       classes: CriticalClassRow[]
     }[]
@@ -321,6 +327,7 @@ export interface OverviewAnalytics {
       line: string
       subject: string
       ratio: number
+      mode: 'above' | 'below'
       margin: number
       classes: CriticalClassRow[]
     }[]

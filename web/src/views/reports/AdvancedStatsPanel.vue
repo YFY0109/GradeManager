@@ -148,219 +148,237 @@
 
     <el-card v-if="critical" class="block">
       <template #header>临界生对比</template>
-      <el-alert
-        v-if="!critical.configured"
-        type="info"
-        :closable="false"
-        show-icon
-        title="尚未配置分数线"
-        description="请在「配置管理 → 统计口径 → 分数线」中添加后查看临界生。"
-      />
-      <template v-else>
-        <div class="toolbar">
-          <span class="muted">分数线</span>
-          <el-select
-            v-model="criticalLine"
-            size="small"
-            style="width: 160px"
-            aria-label="临界生分数线"
-          >
-            <el-option
-              v-for="line in critical.lines"
-              :key="line.name"
-              :label="line.name"
-              :value="line.name"
-            />
-          </el-select>
-          <span v-if="criticalSubjectOptions.length" class="muted">单科</span>
-          <el-select
-            v-if="criticalSubjectOptions.length"
-            v-model="criticalSubject"
-            size="small"
-            style="width: 120px"
-            aria-label="临界生科目"
-          >
-            <el-option
-              v-for="name in criticalSubjectOptions"
-              :key="name"
-              :label="name"
-              :value="name"
-            />
-          </el-select>
-        </div>
+      <div class="toolbar">
+        <span class="muted">分数线</span>
+        <el-select
+          v-model="criticalLine"
+          size="small"
+          style="width: 160px"
+          aria-label="临界生分数线"
+        >
+          <el-option
+            v-for="line in critical.lines"
+            :key="line.name"
+            :label="line.name"
+            :value="line.name"
+          />
+        </el-select>
+        <span v-if="criticalSubjectOptions.length" class="muted">单科</span>
+        <el-select
+          v-if="criticalSubjectOptions.length"
+          v-model="criticalSubject"
+          size="small"
+          style="width: 120px"
+          aria-label="临界生科目"
+        >
+          <el-option
+            v-for="name in criticalSubjectOptions"
+            :key="name"
+            :label="name"
+            :value="name"
+          />
+        </el-select>
+      </div>
+      <p class="muted note">
+        分数线按统计口径自动生成：优秀 {{ pct(config.excellent) }}、良好
+        {{ pct(config.good) }}、合格 {{ pct(config.pass) }}、过差
+        {{ pct(config.poor) }}；临界分按总分 ±{{ data.config.critical_margin }} 分、
+        单科得分率 ±{{ pct(data.config.subject_margin) }} 统计。
+      </p>
 
-        <template v-if="criticalTotal">
-          <h4 class="sub-title">总分临界（{{ criticalTotal.total }} ± {{ criticalTotal.margin }}）</h4>
-          <el-table :data="criticalTotal.classes" border size="small">
-            <el-table-column prop="class" label="班级" width="100" fixed />
-            <el-table-column prop="eligible" label="齐全人数" width="90" />
-            <el-table-column prop="count" label="临界人数" width="90" />
-            <el-table-column label="占比" width="90">
-              <template #default="{ row }">{{ pct(row.ratio) }}</template>
-            </el-table-column>
-          </el-table>
-          <el-table
-            v-if="scopeType === 'class' && currentCriticalStudents.length"
-            :data="currentCriticalStudents"
-            border
-            size="small"
-            class="student-table"
-          >
-            <el-table-column prop="student_no" label="考号" width="130" />
-            <el-table-column prop="name" label="姓名" width="110" />
-            <el-table-column prop="class" label="班级" width="100" />
-            <el-table-column label="总分" width="90">
-              <template #default="{ row }">{{ fixed(row.value, 1) }}</template>
-            </el-table-column>
-          </el-table>
-        </template>
-        <el-empty
-          v-else
-          :image-size="60"
-          description="该分数线未设置总分线"
-        />
-
-        <template v-if="criticalSubjectRows">
-          <h4 class="sub-title">
-            单科临界：{{ criticalSubjectRows.subject }}（得分率
-            {{ pct(criticalSubjectRows.ratio) }} ± {{ pct(criticalSubjectRows.margin) }}）
-          </h4>
-          <el-table :data="criticalSubjectRows.classes" border size="small">
-            <el-table-column prop="class" label="班级" width="100" fixed />
-            <el-table-column prop="participants" label="有效人数" width="90" />
-            <el-table-column prop="count" label="临界人数" width="90" />
-            <el-table-column label="占比" width="90">
-              <template #default="{ row }">{{ pct(row.ratio) }}</template>
-            </el-table-column>
-          </el-table>
-          <el-table
-            v-if="scopeType === 'class' && currentCriticalSubjectStudents.length"
-            :data="currentCriticalSubjectStudents"
-            border
-            size="small"
-            class="student-table"
-          >
-            <el-table-column prop="student_no" label="考号" width="130" />
-            <el-table-column prop="name" label="姓名" width="110" />
-            <el-table-column prop="class" label="班级" width="100" />
-            <el-table-column :label="criticalSubjectRows.subject" width="90">
-              <template #default="{ row }">{{ fixed(row.value, 1) }}</template>
-            </el-table-column>
-          </el-table>
-        </template>
+      <template v-if="criticalTotal">
+        <h4 class="sub-title">
+          总分临界：{{ criticalTotal.line }}（总分
+          {{ fixed(criticalTotal.total, 1) }}，得分率
+          {{ pct(criticalTotal.ratio) }}，±{{ criticalTotal.margin }} 分）
+        </h4>
+        <el-table :data="criticalTotal.classes" border size="small">
+          <el-table-column prop="class" label="班级" width="100" fixed />
+          <el-table-column prop="eligible" label="齐全人数" width="90" />
+          <el-table-column prop="count" label="临界人数" width="90" />
+          <el-table-column label="占比" width="90">
+            <template #default="{ row }">{{ pct(row.ratio) }}</template>
+          </el-table-column>
+        </el-table>
+        <el-table
+          v-if="scopeType === 'class' && currentCriticalStudents.length"
+          :data="currentCriticalStudents"
+          border
+          size="small"
+          class="student-table"
+        >
+          <el-table-column prop="student_no" label="考号" width="130" />
+          <el-table-column prop="name" label="姓名" width="110" />
+          <el-table-column prop="class" label="班级" width="100" />
+          <el-table-column label="总分" width="90">
+            <template #default="{ row }">{{ fixed(row.value, 1) }}</template>
+          </el-table-column>
+        </el-table>
       </template>
+      <el-empty v-else :image-size="60" description="暂无总分临界数据" />
+
+      <template v-if="criticalSubjectRows">
+        <h4 class="sub-title">
+          单科临界：{{ criticalSubjectRows.subject }}（得分率
+          {{ pct(criticalSubjectRows.ratio) }}，±{{
+            pct(criticalSubjectRows.margin)
+          }}）
+        </h4>
+        <el-table :data="criticalSubjectRows.classes" border size="small">
+          <el-table-column prop="class" label="班级" width="100" fixed />
+          <el-table-column prop="participants" label="有效人数" width="90" />
+          <el-table-column prop="count" label="临界人数" width="90" />
+          <el-table-column label="占比" width="90">
+            <template #default="{ row }">{{ pct(row.ratio) }}</template>
+          </el-table-column>
+        </el-table>
+        <el-table
+          v-if="scopeType === 'class' && currentCriticalSubjectStudents.length"
+          :data="currentCriticalSubjectStudents"
+          border
+          size="small"
+          class="student-table"
+        >
+          <el-table-column prop="student_no" label="考号" width="130" />
+          <el-table-column prop="name" label="姓名" width="110" />
+          <el-table-column prop="class" label="班级" width="100" />
+          <el-table-column :label="criticalSubjectRows.subject" width="90">
+            <template #default="{ row }">{{ fixed(row.value, 1) }}</template>
+          </el-table-column>
+        </el-table>
+      </template>
+      <el-empty v-else :image-size="60" description="暂无单科临界数据" />
     </el-card>
 
     <el-card v-if="cutoffs" class="block">
       <template #header>进线分析</template>
-      <el-alert
-        v-if="!cutoffs.configured"
-        type="info"
-        :closable="false"
-        show-icon
-        title="尚未配置分数线"
-        description="请在「配置管理 → 统计口径 → 分数线」中添加后查看进线分析。"
-      />
-      <template v-else>
-        <div class="toolbar">
-          <span class="muted">分数线</span>
-          <el-select
-            v-model="cutoffLine"
-            size="small"
-            style="width: 160px"
-            aria-label="进线分析分数线"
-          >
-            <el-option
-              v-for="line in cutoffs.lines"
-              :key="line.name"
-              :label="line.name"
-              :value="line.name"
-            />
-          </el-select>
-          <el-radio-group v-model="cutoffView" size="small">
-            <el-radio-button value="total">总分上线</el-radio-button>
-            <el-radio-button value="subject">单科上线</el-radio-button>
-            <el-radio-button value="double">双上线</el-radio-button>
-          </el-radio-group>
-          <el-select
-            v-if="cutoffView !== 'total' && cutoffSubjectOptions.length"
-            v-model="cutoffSubject"
-            size="small"
-            style="width: 120px"
-            aria-label="进线分析科目"
-          >
-            <el-option
-              v-for="name in cutoffSubjectOptions"
-              :key="name"
-              :label="name"
-              :value="name"
-            />
-          </el-select>
-        </div>
+      <div class="toolbar">
+        <span class="muted">分数线</span>
+        <el-select
+          v-model="cutoffLine"
+          size="small"
+          style="width: 160px"
+          aria-label="进线分析分数线"
+        >
+          <el-option
+            v-for="line in cutoffs.lines"
+            :key="line.name"
+            :label="line.name"
+            :value="line.name"
+          />
+        </el-select>
+        <el-radio-group v-model="cutoffView" size="small">
+          <el-radio-button value="total">总分{{ cutoffModeLabel }}</el-radio-button>
+          <el-radio-button value="subject">单科{{ cutoffModeLabel }}</el-radio-button>
+          <el-radio-button value="double">双{{ cutoffModeLabel }}</el-radio-button>
+        </el-radio-group>
+        <el-select
+          v-if="cutoffView !== 'total' && cutoffSubjectOptions.length"
+          v-model="cutoffSubject"
+          size="small"
+          style="width: 120px"
+          aria-label="进线分析科目"
+        >
+          <el-option
+            v-for="name in cutoffSubjectOptions"
+            :key="name"
+            :label="name"
+            :value="name"
+          />
+        </el-select>
+      </div>
 
-        <template v-if="cutoffView === 'total'">
-          <el-table v-if="currentCutoff?.total != null" :data="currentCutoff.classes" border size="small">
-            <el-table-column prop="class" label="班级" width="100" fixed />
-            <el-table-column prop="eligible" label="齐全人数" width="90" />
-            <el-table-column prop="total_online" label="上线人数" width="90" />
-            <el-table-column label="上线率" width="90">
-              <template #default="{ row }">{{ pct(row.total_rate) }}</template>
-            </el-table-column>
-            <el-table-column label="贡献率" width="90">
-              <template #default="{ row }">{{ pct(row.contribution_rate) }}</template>
-            </el-table-column>
-          </el-table>
-          <el-empty v-else :image-size="60" description="该分数线未设置总分线" />
-          <p class="muted note">
+      <template v-if="cutoffView === 'total'">
+        <el-table v-if="currentCutoff" :data="currentCutoff.classes" border size="small">
+          <el-table-column prop="class" label="班级" width="100" fixed />
+          <el-table-column prop="eligible" label="齐全人数" width="90" />
+          <el-table-column
+            :label="currentCutoff.mode === 'above' ? '上线人数' : '过差人数'"
+            width="90"
+          >
+            <template #default="{ row }">{{ row.total_online ?? '—' }}</template>
+          </el-table-column>
+          <el-table-column
+            :label="currentCutoff.mode === 'above' ? '上线率' : '过差率'"
+            width="90"
+          >
+            <template #default="{ row }">{{ pct(row.total_rate) }}</template>
+          </el-table-column>
+          <el-table-column label="贡献率" width="90">
+            <template #default="{ row }">{{ pct(row.contribution_rate) }}</template>
+          </el-table-column>
+        </el-table>
+        <p class="muted note">
+          <template v-if="currentCutoff?.mode === 'above'">
             上线率 = 本班上线人数 ÷ 本班齐全人数；贡献率 = 本班上线人数 ÷ 年级上线人数。
-          </p>
-        </template>
+          </template>
+          <template v-else>
+            过差率 = 本班过差人数 ÷ 本班齐全人数；贡献率 = 本班过差人数 ÷ 年级过差人数。
+          </template>
+        </p>
+      </template>
 
-        <template v-else-if="cutoffView === 'subject'">
-          <el-table
-            v-if="cutoffSubject && currentCutoff && currentCutoff.subject_ratio != null"
-            :data="currentCutoff.classes"
-            border
-            size="small"
+      <template v-else-if="cutoffView === 'subject'">
+        <el-table
+          v-if="cutoffSubject && currentCutoff"
+          :data="currentCutoff.classes"
+          border
+          size="small"
+        >
+          <el-table-column prop="class" label="班级" width="100" fixed />
+          <el-table-column label="有效人数" width="90">
+            <template #default="{ row }">{{ row.subjects[cutoffSubject]?.participants ?? 0 }}</template>
+          </el-table-column>
+          <el-table-column
+            :label="currentCutoff.mode === 'above' ? '上线人数' : '过差人数'"
+            width="90"
           >
-            <el-table-column prop="class" label="班级" width="100" fixed />
-            <el-table-column label="有效人数" width="90">
-              <template #default="{ row }">{{ row.subjects[cutoffSubject]?.participants ?? 0 }}</template>
-            </el-table-column>
-            <el-table-column label="上线人数" width="90">
-              <template #default="{ row }">{{ row.subjects[cutoffSubject]?.online ?? 0 }}</template>
-            </el-table-column>
-            <el-table-column label="上线率" width="90">
-              <template #default="{ row }">{{ pct(row.subjects[cutoffSubject]?.rate) }}</template>
-            </el-table-column>
-          </el-table>
-          <el-empty v-else :image-size="60" description="该分数线未设置单科线" />
-          <p class="muted note">
-            单科上线 = 该科成绩 ≥ 该科满分 × 单科得分率；上线率以该科有效人数为分母。
-          </p>
-        </template>
+            <template #default="{ row }">{{ row.subjects[cutoffSubject]?.online ?? 0 }}</template>
+          </el-table-column>
+          <el-table-column
+            :label="currentCutoff.mode === 'above' ? '上线率' : '过差率'"
+            width="90"
+          >
+            <template #default="{ row }">{{ pct(row.subjects[cutoffSubject]?.rate) }}</template>
+          </el-table-column>
+        </el-table>
+        <p class="muted note">
+          <template v-if="currentCutoff?.mode === 'above'">
+            单科上线 = 该科成绩 ≥ 该科满分 × 得分率；上线率以该科有效人数为分母。
+          </template>
+          <template v-else>
+            单科过差 = 该科成绩 ≤ 该科满分 × 得分率；过差率以该科有效人数为分母。
+          </template>
+        </p>
+      </template>
 
-        <template v-else>
-          <el-table
-            v-if="cutoffSubject && currentCutoff && currentCutoff.subject_ratio != null && currentCutoff.total != null"
-            :data="currentCutoff.classes"
-            border
-            size="small"
+      <template v-else>
+        <el-table
+          v-if="cutoffSubject && currentCutoff"
+          :data="currentCutoff.classes"
+          border
+          size="small"
+        >
+          <el-table-column prop="class" label="班级" width="100" fixed />
+          <el-table-column prop="eligible" label="齐全人数" width="90" />
+          <el-table-column
+            :label="currentCutoff.mode === 'above' ? '双上线人数' : '双过差人数'"
+            width="110"
           >
-            <el-table-column prop="class" label="班级" width="100" fixed />
-            <el-table-column prop="eligible" label="齐全人数" width="90" />
-            <el-table-column label="双上线人数" width="110">
-              <template #default="{ row }">{{ row.double[cutoffSubject]?.online ?? '—' }}</template>
-            </el-table-column>
-            <el-table-column label="占比" width="90">
-              <template #default="{ row }">{{ pct(row.double[cutoffSubject]?.rate) }}</template>
-            </el-table-column>
-          </el-table>
-          <el-empty v-else :image-size="60" description="该分数线未同时设置总分线和单科线" />
-          <p class="muted note">
+            <template #default="{ row }">{{ row.double[cutoffSubject]?.online ?? '—' }}</template>
+          </el-table-column>
+          <el-table-column label="占比" width="90">
+            <template #default="{ row }">{{ pct(row.double[cutoffSubject]?.rate) }}</template>
+          </el-table-column>
+        </el-table>
+        <p class="muted note">
+          <template v-if="currentCutoff?.mode === 'above'">
             双上线 = 总分上线且所选科目单科上线；占比以该班齐全人数为分母。
-          </p>
-        </template>
+          </template>
+          <template v-else>
+            双过差 = 总分过差且所选科目单科过差；占比以该班齐全人数为分母。
+          </template>
+        </p>
       </template>
     </el-card>
   </div>
@@ -389,6 +407,7 @@ const balance = computed(() => analytics.value.balance)
 const dispersion = computed(() => analytics.value.dispersion)
 const critical = computed(() => analytics.value.critical)
 const cutoffs = computed(() => analytics.value.cutoffs)
+const config = computed(() => props.data.config)
 
 const currentBalance = computed(() => balance.value?.classes[0] ?? null)
 const currentDispersion = computed(() => {
@@ -429,6 +448,9 @@ const cutoffView = ref<'total' | 'subject' | 'double'>('total')
 const cutoffSubject = ref('')
 const currentCutoff = computed(() =>
   (cutoffs.value?.lines ?? []).find((item) => item.name === cutoffLine.value),
+)
+const cutoffModeLabel = computed(() =>
+  currentCutoff.value?.mode === 'below' ? '过差' : '上线',
 )
 const cutoffSubjectOptions = computed(() => {
   const first = currentCutoff.value?.classes[0]
@@ -489,16 +511,22 @@ function handleResize() {
 
 function resetSelections() {
   const lines = critical.value?.lines ?? []
+  const preferredCritical =
+    lines.find((line) => line.name.includes('合格'))?.name ?? lines[0]?.name ?? ''
   if (!lines.some((line) => line.name === criticalLine.value)) {
-    criticalLine.value = lines[0]?.name ?? ''
+    criticalLine.value = preferredCritical
   }
   const subjectNames = criticalSubjectOptions.value
   if (!subjectNames.includes(criticalSubject.value)) {
     criticalSubject.value = subjectNames[0] ?? ''
   }
   const cutoffLines = cutoffs.value?.lines ?? []
+  const preferredCutoff =
+    cutoffLines.find((line) => line.name.includes('合格'))?.name ??
+    cutoffLines[0]?.name ??
+    ''
   if (!cutoffLines.some((line) => line.name === cutoffLine.value)) {
-    cutoffLine.value = cutoffLines[0]?.name ?? ''
+    cutoffLine.value = preferredCutoff
   }
   const cutoffNames = cutoffSubjectOptions.value
   if (!cutoffNames.includes(cutoffSubject.value)) {

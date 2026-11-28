@@ -61,7 +61,8 @@ class StatsConfig(StrictModel):
     # 临界生：总分浮动分、单科得分率浮动比例
     critical_margin: float = Field(default=20, ge=0, le=200)
     subject_margin: float = Field(default=0.05, ge=0, le=0.3)
-    # 进线分析分数线；为空时前端提示到配置页设置
+    # 已弃用：分数线改为按优秀/良好/合格/过差得分率自动生成；
+    # 保留字段仅用于兼容旧配置。
     cutoff_lines: list[CutoffLine] = Field(default_factory=list, max_length=10)
 
 

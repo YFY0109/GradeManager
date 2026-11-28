@@ -235,6 +235,48 @@ def _student_brief(student: dict, value: float) -> dict:
     }
 
 
+def _auto_cutoff_lines(config: StatsConfig, full_total: float) -> list[dict]:
+    """按统计口径的优秀/良好/合格/过差得分率自动生成分数线。
+
+    优秀/良好/合格线统计「达到线以上」，过差线统计「低于线」。
+    """
+    return [
+        {
+            "name": "优秀线",
+            "ratio": config.excellent,
+            "total": full_total * config.excellent,
+            "subject_ratio": config.excellent,
+            "mode": "above",
+        },
+        {
+            "name": "良好线",
+            "ratio": config.good,
+            "total": full_total * config.good,
+            "subject_ratio": config.good,
+            "mode": "above",
+        },
+        {
+            "name": "合格线",
+            "ratio": config.pass_,
+            "total": full_total * config.pass_,
+            "subject_ratio": config.pass_,
+            "mode": "above",
+        },
+        {
+            "name": "过差线",
+            "ratio": config.poor,
+            "total": full_total * config.poor,
+            "subject_ratio": config.poor,
+            "mode": "below",
+        },
+    ]
+
+
+def _meets(value: float, threshold: float, mode: str) -> bool:
+    """above：达到线及以上；below：低于或等于线。"""
+    return value >= threshold if mode == "above" else value <= threshold
+
+
 def _build_analytics(
     *,
     class_id: int | None,
@@ -423,10 +465,10 @@ def _build_analytics(
             "classes": rows,
         }
 
-    # 临界生对比
-    lines = config.cutoff_lines
+    # 临界生对比：按优秀/良好/合格/过差得分率自动设线
+    lines = _auto_cutoff_lines(config, full_total)
     critical = {
-        "configured": bool(lines),
+        "configured": True,
         "lines": [],
         "total": [],
         "subjects": [],
@@ -434,21 +476,23 @@ def _build_analytics(
     for line in lines:
         critical["lines"].append(
             {
-                "name": line.name,
-                "total": line.total,
-                "subject_ratio": line.subject_ratio,
+                "name": line["name"],
+                "total": line["total"],
+                "ratio": line["ratio"],
+                "subject_ratio": line["subject_ratio"],
+                "mode": line["mode"],
                 "margin": config.critical_margin,
                 "subject_margin": config.subject_margin,
             }
         )
-        if caps["view_total"] and line.total is not None:
+        if caps["view_total"]:
             class_rows = []
             for cls in visible_classes:
                 items = class_complete[cls["id"]]
                 hits = [
                     (student, total)
                     for student, total in items
-                    if abs(total - line.total) <= config.critical_margin
+                    if abs(total - line["total"]) <= config.critical_margin
                 ]
                 row = {
                     "class": cls["name"],
@@ -463,13 +507,15 @@ def _build_analytics(
                 class_rows.append(row)
             critical["total"].append(
                 {
-                    "line": line.name,
-                    "total": line.total,
+                    "line": line["name"],
+                    "total": line["total"],
+                    "ratio": line["ratio"],
+                    "mode": line["mode"],
                     "margin": config.critical_margin,
                     "classes": class_rows,
                 }
             )
-        if caps["view_subject"] and line.subject_ratio is not None:
+        if caps["view_subject"]:
             for sub in subjects:
                 full_score = float(sub["full_score"])
                 class_rows = []
@@ -481,7 +527,10 @@ def _build_analytics(
                         if score is None:
                             continue
                         valid += 1
-                        if abs(score / full_score - line.subject_ratio) <= config.subject_margin:
+                        if (
+                            abs(score / full_score - line["ratio"])
+                            <= config.subject_margin
+                        ):
                             hits.append((student, score))
                     row = {
                         "class": cls["name"],
@@ -496,29 +545,34 @@ def _build_analytics(
                     class_rows.append(row)
                 critical["subjects"].append(
                     {
-                        "line": line.name,
+                        "line": line["name"],
                         "subject": sub["name"],
-                        "ratio": line.subject_ratio,
+                        "ratio": line["ratio"],
+                        "mode": line["mode"],
                         "margin": config.subject_margin,
                         "classes": class_rows,
                     }
                 )
 
-    # 进线分析
-    cutoffs = {"configured": bool(lines), "lines": []}
+    # 进线分析：同样使用自动分数线；过差线统计「低于线」的人数
+    cutoffs = {"configured": True, "lines": []}
     for line in lines:
+        threshold = line["total"]
+        mode = line["mode"]
         grade_online = {
             student["id"]
             for student, total in grade_complete
-            if line.total is not None and total >= line.total
+            if _meets(total, threshold, mode)
         }
         class_rows = []
         for cls in visible_classes:
             items = class_complete[cls["id"]]
             eligible = len(items)
             row = {"class": cls["name"], "eligible": eligible}
-            if caps["view_total"] and line.total is not None:
-                online = sum(1 for _student, total in items if total >= line.total)
+            if caps["view_total"]:
+                online = sum(
+                    1 for _student, total in items if _meets(total, threshold, mode)
+                )
                 row.update(
                     {
                         "total_online": online,
@@ -536,28 +590,34 @@ def _build_analytics(
                 )
             subject_rows = {}
             double_rows = {}
-            if caps["view_subject"] and line.subject_ratio is not None:
+            if caps["view_subject"]:
                 for sub in subjects:
                     full_score = float(sub["full_score"])
-                    threshold = full_score * line.subject_ratio
+                    subject_threshold = full_score * line["subject_ratio"]
                     valid = [
                         score_map[(s["id"], sub["id"])]
                         for s in class_students[cls["id"]]
                         if score_map.get((s["id"], sub["id"])) is not None
                     ]
-                    online_count = sum(1 for value in valid if value >= threshold)
+                    online_count = sum(
+                        1 for value in valid if _meets(value, subject_threshold, mode)
+                    )
                     subject_rows[sub["name"]] = {
                         "online": online_count,
                         "participants": len(valid),
                         "rate": _ratio(online_count, len(valid)),
                     }
-                    if line.total is not None and caps["view_total"]:
+                    if caps["view_total"]:
                         double_count = sum(
                             1
                             for student, total in items
-                            if total >= line.total
+                            if _meets(total, threshold, mode)
                             and score_map.get((student["id"], sub["id"])) is not None
-                            and score_map[(student["id"], sub["id"])] >= threshold
+                            and _meets(
+                                score_map[(student["id"], sub["id"])],
+                                subject_threshold,
+                                mode,
+                            )
                         )
                         double_rows[sub["name"]] = {
                             "online": double_count,
@@ -570,9 +630,11 @@ def _build_analytics(
             class_rows.append(row)
         cutoffs["lines"].append(
             {
-                "name": line.name,
-                "total": line.total,
-                "subject_ratio": line.subject_ratio,
+                "name": line["name"],
+                "total": threshold,
+                "ratio": line["ratio"],
+                "subject_ratio": line["subject_ratio"],
+                "mode": mode,
                 "classes": class_rows,
             }
         )
