@@ -75,7 +75,8 @@ def create_token(user_id: int, username: str, role: str, token_version: int) -> 
 
 
 def token_digest(token: str) -> bytes:
-    return hashlib.sha256(token.encode()).digest()
+    # 标识使用已验签的 header/payload；签名段的文本编码不参与会话标识。
+    return hashlib.sha256(token.rsplit(".", 1)[0].encode()).digest()
 
 
 def decode_token(token: str) -> dict:
