@@ -56,8 +56,9 @@
       </el-table-column>
       <el-table-column label="操作" width="160" fixed="right">
         <template #default="{ row }">
-          <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+          <el-button v-if="canManageAdmin || !isAdministrator(row)" link type="primary" @click="openEdit(row)">编辑</el-button>
           <el-button
+            v-if="row.username !== auth.user?.username && (canManageAdmin || !isAdministrator(row))"
             link
             :type="row.status === 'active' ? 'danger' : 'success'"
             @click="toggleStatus(row)"
@@ -89,8 +90,8 @@
             :placeholder="editing ? '留空表示不修改' : '至少 8 位'"
           />
         </el-form-item>
-        <el-form-item v-if="editing && form.password" label="操作者密码" required>
-          <el-input v-model="form.confirm_password" type="password" autocomplete="current-password" placeholder="输入你自己的密码以确认重置" />
+        <el-form-item v-if="requiresConfirmation" label="操作者密码" required>
+          <el-input v-model="form.confirm_password" type="password" autocomplete="current-password" placeholder="输入你自己的密码以确认操作" />
         </el-form-item>
         <el-form-item label="姓名">
           <el-input v-model="form.display_name" />
@@ -205,7 +206,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { metaApi, roleApi, userApi } from '../api'
 import { useAuthStore } from '../stores/auth'
 import RoleManager from '../components/RoleManager.vue'
@@ -220,6 +221,7 @@ import type { ClassItem, RoleItem, Subject, UserItem } from '../types'
 
 const auth = useAuthStore()
 const canManageRoles = computed(() => auth.can('manage_roles'))
+const canManageAdmin = computed(() => (auth.user?.role_codes ?? [auth.user?.role]).includes('admin'))
 const editingSelf = computed(
   () =>
     !!editing.value &&
@@ -247,6 +249,15 @@ const form = reactive({
   class_public_ids: [] as string[],
   subject_public_ids: [] as string[],
 })
+
+function isAdministrator(user: UserItem) {
+  return user.roles.length ? user.roles.some((role) => role.code === 'admin') : user.role === 'admin'
+}
+
+const requiresConfirmation = computed(() => !editingSelf.value && (
+  (editing.value !== null && (isAdministrator(editing.value) || !!form.password)) ||
+  (form.mode === 'roles' && form.role_codes.includes('admin'))
+))
 
 function formatTime(value: string | null) {
   return value ? value.replace('T', ' ').slice(0, 19) : '—'
@@ -304,8 +315,8 @@ function openEdit(user: UserItem) {
   form.password = ''
   form.confirm_password = ''
   form.display_name = user.display_name || ''
-  form.mode = user.roles.length ? 'roles' : 'custom'
-  form.role_codes = user.roles.map((role) => role.code)
+  form.role_codes = user.roles.length ? user.roles.map((role) => role.code) : user.role ? [user.role] : []
+  form.mode = form.role_codes.length ? 'roles' : 'custom'
   form.permissions = normalizePermissions({
     ...emptyPermissions(),
     ...user.permissions,
@@ -340,12 +351,12 @@ async function save() {
     body.class_public_ids = form.class_public_ids
     body.subject_public_ids = form.subject_public_ids
   }
-  if (editing.value && form.password) {
+  if (editing.value && form.password) body.password = form.password
+  if (requiresConfirmation.value) {
     if (!form.confirm_password) {
-      ElMessage.warning('请验证自己的密码以确认重置')
+      ElMessage.warning('请输入自己的密码以确认操作')
       return
     }
-    body.password = form.password
     body.confirm_password = form.confirm_password
   }
 
@@ -362,6 +373,7 @@ async function save() {
       })
       ElMessage.success('用户已创建')
     }
+    form.confirm_password = ''
     dialogVisible.value = false
     await load()
   } finally {
@@ -371,10 +383,22 @@ async function save() {
 
 async function toggleStatus(user: UserItem) {
   const next = user.status === 'active' ? 'disabled' : 'active'
-  if (next === 'disabled' && !window.confirm(`确定禁用 ${user.username}？`)) {
+  const body: Record<string, unknown> = { status: next }
+  if (isAdministrator(user)) {
+    const action = next === 'active' ? '启用' : '禁用'
+    try {
+      const { value } = await ElMessageBox.prompt(`输入你自己的密码以${action}管理员 ${user.username}。`, '确认管理员操作', {
+        inputType: 'password',
+        inputValidator: (password) => !!password || '请输入自己的密码',
+      })
+      body.confirm_password = value
+    } catch {
+      return
+    }
+  } else if (next === 'disabled' && !window.confirm(`确定禁用 ${user.username}？`)) {
     return
   }
-  await userApi.update(user.public_id, { status: next })
+  await userApi.update(user.public_id, body)
   ElMessage.success(next === 'active' ? '已启用' : '已禁用')
   await load()
 }

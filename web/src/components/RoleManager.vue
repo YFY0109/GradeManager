@@ -76,6 +76,9 @@
             排名规则：需先开启「排名总开关」，再开启年排/班排；只开总开关不开子项时排名无效。
           </p>
         </el-form-item>
+        <el-form-item v-if="editing?.code === 'admin'" label="操作者密码" required>
+          <el-input v-model="form.confirm_password" type="password" autocomplete="current-password" />
+        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
@@ -115,6 +118,7 @@ const editing = ref<RoleItem | null>(null)
 const form = reactive({
   code: '',
   name: '',
+  confirm_password: '',
   permissions: {} as Record<string, boolean>,
 })
 
@@ -152,6 +156,7 @@ function openCreate() {
   editing.value = null
   form.code = ''
   form.name = ''
+  form.confirm_password = ''
   form.permissions = emptyPermissions()
   dialogVisible.value = true
 }
@@ -160,6 +165,7 @@ function openEdit(role: RoleItem) {
   editing.value = role
   form.code = role.code
   form.name = role.name
+  form.confirm_password = ''
   form.permissions = normalizePermissions({
     ...emptyPermissions(),
     ...role.permissions,
@@ -172,6 +178,10 @@ async function save() {
     ElMessage.warning('请填写角色代码和名称')
     return
   }
+  if (editing.value?.code === 'admin' && !form.confirm_password) {
+    ElMessage.warning('请输入自己的密码以确认修改管理员角色')
+    return
+  }
   const permissions = normalizePermissions(form.permissions)
   saving.value = true
   try {
@@ -179,6 +189,7 @@ async function save() {
       await roleApi.update(editing.value.code, {
         name: form.name,
         permissions,
+        ...(editing.value.code === 'admin' ? { confirm_password: form.confirm_password } : {}),
       })
       ElMessage.success('角色已更新')
     } else {
@@ -189,6 +200,7 @@ async function save() {
       })
       ElMessage.success('角色已创建')
     }
+    form.confirm_password = ''
     dialogVisible.value = false
     await load()
     emit('changed')

@@ -292,6 +292,34 @@ class PostgresSecurity(unittest.TestCase):
         self.client.post("/api/auth/login", json={"username":"reader", "password":"updated secret"}, headers={"Origin":ORIGIN}).raise_for_status()
         self.assertEqual(self.client.get("/api/exams").status_code, 200)
 
+    def test_administrator_handover_requires_reverification_and_keeps_last_admin(self):
+        self.as_user("root-fixture")
+        role_path = "/api/roles/admin"
+        permissions = self.client.get("/api/roles").json()[0]["permissions"]
+        drop_management = {"permissions": {**permissions, "manage_users": False}}
+        self.assertEqual(self.client.patch(role_path, json=drop_management).status_code, 403)
+        drop_management["confirm_password"] = PASSWORD
+        self.assertEqual(self.client.patch(role_path, json=drop_management).status_code, 409)
+        self.assertTrue(self.client.get("/api/roles").json()[0]["permissions"]["manage_users"])
+
+        create = {"username": "second-admin", "role_codes": ["admin"], "password": PASSWORD}
+        self.assertEqual(self.client.post("/api/users", json=create).status_code, 403)
+        with self.assertLogs("grademanager.admin", level="WARNING") as alerts:
+            response = self.client.post("/api/users", json={**create, "confirm_password": PASSWORD})
+            self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn("user.admin_create", alerts.output[0])
+        target = f"/api/users/{response.json()['public_id']}"
+        self.assertEqual(self.client.delete(target).status_code, 403)
+        self.assertEqual(self.client.patch(target, json={"status": "disabled", "confirm_password": "wrong"}).status_code, 403)
+        self.assertEqual(self.client.patch(target, json={"status": "disabled", "confirm_password": PASSWORD}).json()["status"], "disabled")
+        self.assertEqual(self.client.patch(target, json={"status": "active", "password": "new temporary secret",
+                                                        "confirm_password": PASSWORD}).json()["must_change_password"], True)
+        rows = self.conn.execute("SELECT action, new_value FROM audit_logs ORDER BY id").fetchall()
+        self.assertEqual([row["action"] for row in rows], ["user.admin_create", "user.admin_update", "user.password_reset"])
+        for row in rows:
+            self.assertNotIn("confirm_password", row["new_value"])
+            self.assertNotIn("password", row["new_value"])
+
     def test_exam_scope_and_publication(self):
         self.as_user("scoped")
         self.assertEqual([exam['public_id'] for exam in self.client.get('/api/exams').json()], self.exams[:1])

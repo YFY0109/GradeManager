@@ -2,6 +2,7 @@ export interface User {
   id: number
   username: string
   role: string
+  role_codes?: string[]
   display_name: string | null
   permissions: Record<string, boolean>
   must_change_password: boolean

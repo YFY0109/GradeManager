@@ -4,6 +4,7 @@ import json
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from ..admin_accounts import active_administrators, management_actor, require_active_administrator, security_log, verify_operator
 from ..audit import write_audit
 from ..auth import current_user, is_admin
 from ..db import get_db
@@ -125,14 +126,20 @@ def update_role(
     conn=Depends(get_db),
     actor=Depends(require_capability("manage_roles")),
 ):
+    actor = management_actor(conn, actor["id"], "manage_roles")
     target = conn.execute(
         "SELECT id, code, is_system FROM roles WHERE code = %s", (code,)
     ).fetchone()
     if target is None:
         raise HTTPException(status_code=404, detail="角色不存在")
-    if not is_admin(actor) and target["is_system"]:
+    if not is_admin(actor) and (target["is_system"] or code == "admin"):
         raise HTTPException(status_code=403, detail="只有管理员可以修改系统角色")
 
+    changing_admin_permissions = code == "admin" and body.permissions is not None
+    action = "role.admin_update" if changing_admin_permissions else "role.update"
+    if changing_admin_permissions:
+        verify_operator(actor, body.confirm_password, action, code)
+    had_admin = body.permissions is not None and bool(active_administrators(conn))
     updates: list[str] = []
     params: list = []
     if body.name is not None:
@@ -148,15 +155,21 @@ def update_role(
             f"UPDATE roles SET {', '.join(updates)} WHERE id = %s",
             (*params, target["id"]),
         )
+    if had_admin:
+        require_active_administrator(conn)
     write_audit(
         conn,
         actor=actor["username"],
-        action="role.update",
+        action=action,
         table_name="roles",
         record_id=code,
-        new_value=body.model_dump(exclude_none=True),
+        new_value=body.model_dump(exclude_none=True, exclude={"confirm_password"}),
     )
-    return _role_detail(conn, code)
+    detail = _role_detail(conn, code)
+    if changing_admin_permissions:
+        conn.commit()
+        security_log.warning("%s actor_id=%s role=%s", action, actor["id"], code)
+    return detail
 
 
 @router.delete("/{code}")
@@ -165,6 +178,7 @@ def delete_role(
     conn=Depends(get_db),
     actor=Depends(require_capability("manage_roles")),
 ):
+    actor = management_actor(conn, actor["id"], "manage_roles")
     target = conn.execute(
         """
         SELECT r.id, r.code, r.is_system,
@@ -175,7 +189,7 @@ def delete_role(
     ).fetchone()
     if target is None:
         raise HTTPException(status_code=404, detail="角色不存在")
-    if target["is_system"]:
+    if target["is_system"] or code == "admin":
         raise HTTPException(status_code=400, detail="系统角色不可删除")
     if target["user_count"]:
         raise HTTPException(

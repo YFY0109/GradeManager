@@ -20,6 +20,7 @@ class ChangePasswordIn(BaseModel):
 class UserCreate(BaseModel):
     username: str = Field(min_length=2, max_length=64, pattern=r"^[A-Za-z0-9_.-]+$")
     password: str = Field(max_length=1024)
+    confirm_password: str | None = Field(default=None, max_length=1024, repr=False)
     display_name: str | None = Field(default=None, max_length=100)
     role_codes: list[str] = Field(default_factory=list)
     class_public_ids: list[UUID] = Field(default_factory=list)
@@ -62,6 +63,7 @@ class RoleCreate(BaseModel):
 class RoleUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=32)
     permissions: dict[str, bool] | None = None
+    confirm_password: str | None = Field(default=None, max_length=1024, repr=False)
 
 
 class SubjectCreate(BaseModel):
