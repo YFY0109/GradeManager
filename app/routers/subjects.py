@@ -4,6 +4,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from ..admin_accounts import management_actor
 from ..audit import write_audit
 from ..auth import current_user
 from ..db import get_db
@@ -69,6 +70,7 @@ def create_subject(
     conn=Depends(get_db),
     actor=Depends(require_capability("manage_config")),
 ):
+    actor = management_actor(conn, actor["id"], "manage_config")
     name = body.name.strip()
     if not name:
         raise HTTPException(status_code=400, detail="科目名称不能为空")
@@ -106,6 +108,7 @@ def update_subject(
     conn=Depends(get_db),
     actor=Depends(require_capability("manage_config")),
 ):
+    actor = management_actor(conn, actor["id"], "manage_config")
     target = conn.execute(
         "SELECT id, name, full_score, sort_order FROM subjects WHERE public_id = %s",
         (subject_pid,),
@@ -174,6 +177,7 @@ def delete_subject(
     conn=Depends(get_db),
     actor=Depends(require_capability("manage_config")),
 ):
+    actor = management_actor(conn, actor["id"], "manage_config")
     target = conn.execute(
         "SELECT id, name FROM subjects WHERE public_id = %s", (subject_pid,)
     ).fetchone()

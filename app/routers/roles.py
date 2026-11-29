@@ -16,6 +16,8 @@ from ..permissions import (
 )
 from ..schemas import RoleCreate, RoleUpdate
 
+ELEVATED_CAPABILITIES = {"manage_users", "manage_roles", "manage_config", "create_exam", "view_audit"}
+
 router = APIRouter(
     prefix="/api/roles",
     tags=["roles"],
@@ -97,6 +99,7 @@ def create_role(
     conn=Depends(get_db),
     actor=Depends(require_capability("manage_roles")),
 ):
+    actor = management_actor(conn, actor["id"], "manage_roles")
     if conn.execute("SELECT 1 FROM roles WHERE code = %s", (body.code,)).fetchone():
         raise HTTPException(status_code=400, detail="角色代码已存在")
     permissions = _validate_permissions(body.permissions)
@@ -116,7 +119,11 @@ def create_role(
         record_id=body.code,
         new_value={"code": body.code, "name": body.name, "permissions": permissions},
     )
-    return _role_detail(conn, body.code)
+    detail = _role_detail(conn, body.code)
+    if any(permissions.get(capability) for capability in ELEVATED_CAPABILITIES):
+        conn.commit()
+        security_log.warning("role.create actor_id=%s role=%s", actor["id"], body.code)
+    return detail
 
 
 @router.patch("/{code}")

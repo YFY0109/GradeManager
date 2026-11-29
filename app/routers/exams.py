@@ -4,6 +4,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from ..admin_accounts import management_actor
 from ..audit import write_audit
 from ..auth import current_user
 from ..db import get_db
@@ -85,6 +86,7 @@ def create_exam(
     user=Depends(require_capability("create_exam")),
 ):
     """创建考试：按类型自动配置科目（仅 admin）。"""
+    user = management_actor(conn, user["id"], "create_exam")
     _ensure_exam_name_available(conn, body.name)
 
     if body.exam_type == "weekly":
@@ -180,6 +182,7 @@ def update_exam(
     user=Depends(require_capability("create_exam")),
 ):
     """更新名称和日期，不改变考试的科目快照。"""
+    user = management_actor(conn, user["id"], "create_exam")
     exam = conn.execute(
         "SELECT id, name, exam_type, exam_date, status FROM exams WHERE public_id = %s FOR UPDATE",
         (exam_pid,),

@@ -416,6 +416,30 @@ class PostgresSecurity(unittest.TestCase):
         self.client.post("/api/auth/login", json={"username":"reader", "password":"updated secret"}, headers={"Origin":ORIGIN}).raise_for_status()
         self.assertEqual(self.client.get("/api/exams").status_code, 200)
 
+    def test_management_writes_recheck_stale_permissions_and_alert_on_privileged_role_creation(self):
+        role = {"code": "review_fixture", "name": "测试角色", "permissions": {"view_audit": True}}
+        stale_actor = {
+            "id": self.users["manager"]["id"], "role": "admin",
+            "permissions": {}, "must_change_password": False,
+        }
+        writes = (
+            ("POST", "/api/roles", role),
+            ("PATCH", f"/api/exams/{self.exams[0]}", {"status": "draft"}),
+            ("PATCH", f"/api/subjects/{self.subjects[0]}", {"full_score": 90}),
+            ("PUT", "/api/config/export/full", {}),
+            ("PUT", "/api/config/stats", {}),
+        )
+        with patch.dict(app.dependency_overrides, {auth.current_user: lambda: stale_actor}):
+            for method, path, body in writes:
+                self.assertEqual(self.client.request(method, path, json=body).status_code, 403, path)
+        self.assertEqual(self.conn.execute("SELECT count(*) AS n FROM audit_logs").fetchone()["n"], 0)
+
+        self.as_user("root-fixture")
+        with self.assertLogs("grademanager.admin", level="WARNING") as alerts:
+            self.client.post("/api/roles", json=role).raise_for_status()
+        self.assertIn("role.create", alerts.output[0])
+        self.assertEqual(self.conn.execute("SELECT action FROM audit_logs").fetchone()["action"], "role.create")
+
     def test_administrator_handover_requires_reverification_and_keeps_last_admin(self):
         self.as_user("root-fixture")
         role_path = "/api/roles/admin"

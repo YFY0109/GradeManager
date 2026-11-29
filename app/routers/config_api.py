@@ -3,6 +3,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import ValidationError
 
+from ..admin_accounts import management_actor
 from ..audit import write_audit
 from ..auth import current_user
 from ..db import get_db
@@ -44,6 +45,7 @@ def put_export_config(
     actor=Depends(require_capability("manage_config")),
 ):
     """更新导出模板（仅管理员）。提交完整配置，未提供的字段回退默认值。"""
+    actor = management_actor(conn, actor["id"], "manage_config")
     if name not in TEMPLATE_MODELS:
         raise HTTPException(status_code=404, detail="未知导出模板")
     try:
@@ -83,6 +85,7 @@ def put_stats_config(
     actor=Depends(require_capability("manage_config")),
 ):
     """更新统计口径（仅管理员）。"""
+    actor = management_actor(conn, actor["id"], "manage_config")
     try:
         result = save_stats_config(conn, body)
         write_audit(
