@@ -1,9 +1,12 @@
 """GradeManager API 入口。"""
 
+from contextlib import asynccontextmanager
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+
+from .db import create_pool
 
 from .routers import (
     audit,
@@ -19,7 +22,15 @@ from .routers import (
     users,
 )
 
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    with create_pool() as pool:
+        app.state.db_pool = pool
+        yield
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title="GradeManager API",
     description="成绩管理系统后端 API",
     version="0.5.0",
