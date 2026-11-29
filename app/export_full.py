@@ -8,11 +8,28 @@
 
 from __future__ import annotations
 
+import re
 from decimal import Decimal
 
-from openpyxl.utils import get_column_letter
-
 from .xlsx_style import apply_sheet_style
+
+_INVALID_SHEET_CHARS = re.compile(r"[\[\]:*?/\\\x00-\x1f]")
+
+
+def _class_sheet_title(name: str, used_titles: set[str]) -> str:
+    base = _INVALID_SHEET_CHARS.sub("_", name).strip(" '") or "班级"
+    suffix = ""
+    index = 1
+    while True:
+        # Excel 按 UTF-16 计数；末尾不能是单引号。
+        prefix = base.encode("utf-16-le")[:2 * (31 - len(suffix))].decode("utf-16-le", errors="ignore")
+        title = prefix.rstrip(" '") + suffix
+        normalized = title.casefold()
+        if normalized not in used_titles:
+            used_titles.add(normalized)
+            return title
+        index += 1
+        suffix = f" ({index})"
 
 
 def load_full_data(conn, exam_id: int) -> dict:
@@ -396,17 +413,20 @@ def build_full_workbook(
             title,
         )
         created.append("年级")
+    elif wb.active is not None:
+        wb.remove(wb.active)
 
     if want_classes:
+        used_titles = {"history", *(name.casefold() for name in wb.sheetnames)}
         for cls in data["classes"]:
             if allowed_class_ids is not None and cls["id"] not in allowed_class_ids:
                 continue
             students = _sorted_students(data, ranks, class_id=cls["id"], by_total=by_total)
             if not students:
                 continue
-            sheet_name = cls["name"][:31]
+            sheet_name = _class_sheet_title(cls["name"], used_titles)
             ws = wb.create_sheet(sheet_name)
             _write_sheet(ws, students, columns, data, ranks, tpl, title)
-            created.append(sheet_name)
+            created.append(ws.title)
 
     return created

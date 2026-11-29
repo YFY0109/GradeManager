@@ -29,6 +29,7 @@ from app import auth, request_security
 from app.config import parse_origin, parse_trusted_proxies
 from app.db import get_db
 from app.export_config import FieldConfig, FullTemplate, StatsTemplate
+from app.export_full import build_full_workbook
 from app.login_limits import AccountBackoff, SourceBudget
 from app.main import app
 from app.schemas import ExamCreate, ExamUpdate, LoginIn, ScoreBatch, ScoreItem, UserUpdate
@@ -113,6 +114,25 @@ class SecurityBoundaries(unittest.TestCase):
         ]:
             with self.subTest(model=model), self.assertRaises(ValidationError):
                 model(**fields)
+
+    def test_class_worksheet_names_are_legal_and_unique(self):
+        prefix = '甲' * 31
+        names = ['年级', 'A/B', 'a:b', prefix + '1', prefix + '2', "'", 'History', '😀' * 16]
+        data = {
+            'exam': {'name': '示例'}, 'subjects': [{'id': 1, 'name': '数学'}], 'score_map': {},
+            'classes': [{'id': i, 'name': name} for i, name in enumerate(names, 1)],
+            'students': [{'id': i, 'student_no': str(i), 'name': '示例', 'class_id': i, 'class_name': name}
+                         for i, name in enumerate(names, 1)],
+        }
+        book = openpyxl.Workbook()
+        titles = build_full_workbook(book, data, FullTemplate())
+        self.assertEqual(titles, book.sheetnames)
+        self.assertEqual(titles, ['年级', '年级 (2)', 'A_B', 'a_b (2)', prefix, prefix[:27] + ' (2)', '班级', 'History (2)', '😀' * 15])
+        with io.BytesIO() as output:
+            book.save(output)
+        classes_only = openpyxl.Workbook()
+        self.assertEqual(build_full_workbook(classes_only, data, FullTemplate(sheets={'grade': False})), classes_only.sheetnames)
+        self.assertNotIn('Sheet', classes_only.sheetnames)
 
     def test_proxy_boundary(self):
         headers = [(b"x-forwarded-for", b"192.0.2.1, 198.51.100.3"), (b"x-forwarded-proto", b"https")]
