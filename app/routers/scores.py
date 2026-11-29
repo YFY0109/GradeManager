@@ -1,5 +1,6 @@
 """成绩录入路由（范围校验 + 审计）。"""
 
+from math import isfinite
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -36,7 +37,7 @@ def save_scores(
     user=Depends(require_capability("enter_scores")),
     scope=Depends(get_user_scope),
 ):
-    exam = conn.execute("SELECT id FROM exams WHERE public_id = %s", (exam_pid,)).fetchone()
+    exam = conn.execute("SELECT id FROM exams WHERE public_id = %s FOR NO KEY UPDATE", (exam_pid,)).fetchone()
     if exam is None:
         raise HTTPException(status_code=404, detail="考试不存在")
     exam_id = exam["id"]
@@ -57,7 +58,7 @@ def save_scores(
         for row in conn.execute("SELECT public_id, id, class_id FROM students").fetchall()
     }
 
-    rows = []
+    edits = {}
     for item in body.items:
         if item.student_public_id not in students:
             raise HTTPException(
@@ -73,12 +74,14 @@ def save_scores(
         subject_id, limit = full_scores[item.subject_public_id]
         assert_subject_allowed(scope, subject_id)
 
-        if item.score is not None and (item.score < 0 or item.score > limit):
+        if item.score is not None and (not isfinite(item.score) or not 0 <= item.score <= limit):
             raise HTTPException(
                 status_code=400,
                 detail=f"分数超出范围 0~{limit:g}: {item.student_public_id}",
             )
-        rows.append((exam_id, student_id, subject_id, item.score))
+        edits[student_id, subject_id] = item.score
+
+    rows = [(exam_id, st, sub, value) for (st, sub), value in edits.items()]
 
     existing = {
         (r["student_id"], r["subject_id"]): r["score"]

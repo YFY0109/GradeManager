@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 from collections import defaultdict
@@ -53,15 +54,16 @@ def norm_num(v):
     """分数归一化：空/缺考 → None；数字 → float。"""
     if v is None or v == "":
         return None
-    if isinstance(v, (int, float)):
-        return float(v)
     s = str(v).strip()
     if s in ("缺考", "部分缺考", "/"):
         return None
     try:
-        return float(s)
+        value = float(s)
     except ValueError:
         raise ValueError(f"无法解析的分数: {v!r}")
+    if not math.isfinite(value):
+        raise ValueError("分数必须是有限数")
+    return value
 
 
 def norm_no(v):

@@ -4,7 +4,7 @@ from datetime import date
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, field_validator
 
 
 class LoginIn(BaseModel):
@@ -100,8 +100,8 @@ class ExamUpdate(BaseModel):
 class ScoreItem(BaseModel):
     student_public_id: UUID
     subject_public_id: UUID
-    score: float | None = None
+    score: FiniteFloat | None = None
 
 
 class ScoreBatch(BaseModel):
-    items: list[ScoreItem]
+    items: list[ScoreItem] = Field(max_length=5000)

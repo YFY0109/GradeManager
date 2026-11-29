@@ -61,7 +61,8 @@ CREATE TABLE IF NOT EXISTS scores (
     entered_by TEXT,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (exam_id, student_id, subject_id),
-    CHECK (score IS NULL OR score >= 0)
+    CHECK (score IS NULL OR score >= 0),
+    CONSTRAINT scores_finite CHECK (score < 'Infinity'::numeric)
 );
 CREATE INDEX IF NOT EXISTS idx_scores_exam_student ON scores(exam_id, student_id);
 

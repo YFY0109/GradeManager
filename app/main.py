@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from .db import create_pool
@@ -35,6 +36,14 @@ app = FastAPI(
     description="成绩管理系统后端 API",
     version="0.5.0",
 )
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(_request: Request, error: RequestValidationError):
+    # 不回显密码、原始请求体或无法编码为 JSON 的非有限数。
+    return JSONResponse(status_code=422, content={"detail": [
+        {key: entry[key] for key in ("loc", "msg", "type")} for entry in error.errors()
+    ]})
 
 
 @app.middleware("http")
