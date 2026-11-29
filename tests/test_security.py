@@ -32,6 +32,7 @@ from app.export_config import FieldConfig, FullTemplate, StatsTemplate
 from app.login_limits import AccountBackoff, SourceBudget
 from app.main import app
 from app.schemas import ExamCreate, ExamUpdate, LoginIn, ScoreBatch, ScoreItem, UserUpdate
+from scripts.init_admin import initialize_admin
 
 PASSWORD = "sample password for fixtures"
 ROOT = Path(__file__).resolve().parents[1]
@@ -319,6 +320,33 @@ class PostgresSecurity(unittest.TestCase):
         for row in rows:
             self.assertNotIn("confirm_password", row["new_value"])
             self.assertNotIn("password", row["new_value"])
+
+    def test_bootstrap_and_break_glass(self):
+        password = "temporary credential for synthetic recovery"
+        with self.assertRaisesRegex(ValueError, "--recover"):
+            initialize_admin(self.conn, "new-admin", password, operator="fixture")
+        with self.assertRaisesRegex(ValueError, "只能恢复现有管理员"):
+            initialize_admin(self.conn, "reader", password, operator="fixture", reason="drill")
+        self.conn.execute("UPDATE users SET status = 'disabled', permissions = '{\"manage_users\":false}' WHERE username = 'root-fixture'")
+        initialize_admin(self.conn, "root-fixture", password, operator="fixture", reason="drill")
+        self.conn.commit()
+        self.as_user("root-fixture")
+        self.assertEqual(self.client.get("/api/auth/me").status_code, 401)
+        del self.client.headers["Authorization"]
+        self.client.post("/api/auth/login", json={"username": "root-fixture", "password": password}, headers={"Origin": ORIGIN}).raise_for_status()
+        self.assertEqual(self.client.get("/api/users").status_code, 403)
+        self.client.post("/api/auth/change-password", json={"old_password": password, "new_password": PASSWORD}, headers={"Origin": ORIGIN}).raise_for_status()
+        self.client.post("/api/auth/login", json={"username": "root-fixture", "password": PASSWORD}, headers={"Origin": ORIGIN}).raise_for_status()
+        self.assertEqual(self.client.get("/api/users").status_code, 200)
+        audit = self.conn.execute("SELECT new_value FROM audit_logs WHERE action = 'user.admin_recover'").fetchone()
+        self.assertEqual(audit["new_value"]["reason"], "drill")
+
+        self.conn.execute("DELETE FROM pg_temp.users WHERE username = 'root-fixture'")
+        with self.assertRaises(ValueError):
+            initialize_admin(self.conn, "new-admin", "x" * 20, operator="fixture")
+        new_id = initialize_admin(self.conn, "new-admin", password, operator="fixture")
+        row = self.conn.execute("SELECT must_change_password FROM users WHERE id = %s", (new_id,)).fetchone()
+        self.assertTrue(row["must_change_password"])
 
     def test_exam_scope_and_publication(self):
         self.as_user("scoped")

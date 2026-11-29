@@ -34,6 +34,8 @@ uv run python scripts/db_exec.py db/007_login_audit_rollups.sql
 
 ### 2. 创建管理员并启动后端
 
+用密码管理器生成至少 16 位的随机临时密码。首次登录必须改密；已初始化的环境按[管理员交接与紧急恢复](docs/M4-部署.md#管理员交接与紧急恢复)操作。
+
 ```bash
 read -r -s -p '管理员密码：' ADMIN_PASSWORD
 ADMIN_PASSWORD="$ADMIN_PASSWORD" uv run python scripts/init_admin.py admin

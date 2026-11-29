@@ -29,19 +29,23 @@ def management_actor(conn, user_id: int, capability: str) -> dict:
     return actor
 
 
-def active_administrators(conn):
-    rows = conn.execute(
+def administrator_accounts(conn, *, active_only: bool = False):
+    return conn.execute(
         """
-        SELECT u.id, u.role, u.permissions FROM users u WHERE u.status = 'active'
+        SELECT u.id, u.role, u.permissions FROM users u WHERE (NOT %s OR u.status = 'active')
           AND (EXISTS (
                 SELECT 1 FROM user_roles ur JOIN roles r ON r.id = ur.role_id
                 WHERE ur.user_id = u.id AND r.code = 'admin'
                ) OR (u.role = 'admin' AND NOT EXISTS (
                 SELECT 1 FROM user_roles ur WHERE ur.user_id = u.id
                )))
-        """
+        """, (active_only,),
     ).fetchall()
-    return [row for row in rows if capabilities_for({**row, **effective_roles(conn, row)})["manage_users"]]
+
+
+def active_administrators(conn):
+    return [row for row in administrator_accounts(conn, active_only=True)
+            if capabilities_for({**row, **effective_roles(conn, row)})["manage_users"]]
 
 
 def require_active_administrator(conn):
