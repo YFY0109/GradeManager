@@ -9,6 +9,17 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.properties import PageSetupProperties
 
+MAX_WORKBOOK_CELLS = 200_000
+
+
+class WorkbookSizeError(ValueError):
+    pass
+
+
+def check_workbook_cells(count: int) -> None:
+    if count > MAX_WORKBOOK_CELLS:
+        raise WorkbookSizeError("工作簿超过单次导出上限；请选择更小的导出范围或联系管理员")
+
 
 def apply_sheet_style(
     ws,

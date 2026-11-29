@@ -7,7 +7,8 @@
 模板配置见 app/export_config.py，读写接口见 app/routers/config_api.py。
 """
 
-from io import BytesIO
+from tempfile import TemporaryFile
+from threading import BoundedSemaphore
 from urllib.parse import quote
 from uuid import UUID
 
@@ -27,7 +28,7 @@ from ..permissions import (
     get_user_scope,
     require_capability,
 )
-from ..xlsx_style import apply_sheet_style
+from ..xlsx_style import WorkbookSizeError, apply_sheet_style, check_workbook_cells
 from .rankings import (
     _class_id,
     _scope_class_ids,
@@ -37,9 +38,32 @@ from .rankings import (
     stats_data,
 )
 
+_export_slots = BoundedSemaphore(1)
+MAX_EXPORT_SCORE_ROWS = 100_000
+MAX_EXPORT_CLASSES = 512
+MAX_EXPORT_SUBJECTS = 128
+
+
+def _export_snapshot(conn=Depends(get_db)):
+    # 容量检查和生成工作簿使用同一个快照，避免并发导入绕过检查。
+    conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+
+
+def _reserve_export():
+    if not _export_slots.acquire(blocking=False):
+        raise HTTPException(429, "有其他工作簿正在生成，请稍后重试", headers={"Retry-After": "5"})
+    try:
+        yield
+    except WorkbookSizeError as exc:
+        raise HTTPException(413, str(exc)) from exc
+    finally:
+        _export_slots.release()
+
+
 router = APIRouter(
     prefix="/api",
     tags=["export"],
+    dependencies=[Depends(_export_snapshot)],
     responses={
         400: {"description": "请求参数或业务校验错误"},
         401: {"description": "未登录或 token 无效"},
@@ -49,22 +73,50 @@ router = APIRouter(
 )
 
 
-def _xlsx_response(wb, filename: str) -> StreamingResponse:
-    buf = BytesIO()
-    wb.save(buf)
-    buf.seek(0)
-    return StreamingResponse(
-        buf,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={
-            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename, safe='')}"
-        },
-    )
+def _check_dataset_size(conn, exam_id: int):
+    counts = conn.execute(
+        """
+        SELECT
+            (SELECT count(*) FROM (SELECT 1 FROM scores WHERE exam_id = %(exam)s LIMIT %(scores)s) s) AS scores,
+            (SELECT count(*) FROM (SELECT 1 FROM classes LIMIT %(classes)s) c) AS classes,
+            (SELECT count(*) FROM (SELECT 1 FROM exam_subjects WHERE exam_id = %(exam)s LIMIT %(subjects)s) es) AS subjects
+        """,
+        {"exam": exam_id, "scores": MAX_EXPORT_SCORE_ROWS + 1,
+         "classes": MAX_EXPORT_CLASSES + 1, "subjects": MAX_EXPORT_SUBJECTS + 1},
+    ).fetchone()
+    if counts["scores"] > MAX_EXPORT_SCORE_ROWS or counts["classes"] > MAX_EXPORT_CLASSES or counts["subjects"] > MAX_EXPORT_SUBJECTS:
+        raise WorkbookSizeError("本场考试数据量超过同步导出上限，请联系管理员")
+
+
+class _XlsxResponse(StreamingResponse):
+    def __init__(self, workbook, filename: str):
+        self.file = TemporaryFile()
+        try:
+            workbook.save(self.file)
+            size = self.file.tell()
+            self.file.seek(0)
+            super().__init__(
+                iter(lambda: self.file.read(64 * 1024), b""),
+                media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                headers={
+                    "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename, safe='')}",
+                    "Content-Length": str(size),
+                },
+            )
+        except BaseException:
+            self.file.close()
+            raise
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.file.close()
 
 
 def _export_full(
     conn, exam: dict, export_scope: str, user_scope: dict, capabilities: dict
-) -> StreamingResponse:
+) -> _XlsxResponse:
     if export_scope not in ("all", "grade", "classes"):
         raise HTTPException(
             status_code=400, detail="scope 只支持 grade / classes / all"
@@ -77,6 +129,7 @@ def _export_full(
         raise HTTPException(
             status_code=403, detail="无权限导出完整成绩表（包含其他科目）"
         )
+    _check_dataset_size(conn, exam["id"])
     data = load_full_data(conn, exam["id"])
     if not data["subjects"]:
         raise HTTPException(status_code=400, detail="该考试尚未配置科目")
@@ -96,7 +149,7 @@ def _export_full(
     if not created:
         raise HTTPException(status_code=400, detail="模板未启用任何工作表")
     filename = f"{data['exam']['name']}_完整成绩表.xlsx"
-    return _xlsx_response(wb, filename)
+    return _XlsxResponse(wb, filename)
 
 
 def _export_rank(
@@ -106,7 +159,8 @@ def _export_rank(
     subject_id,
     class_id,
     user_scope: dict,
-) -> StreamingResponse:
+) -> _XlsxResponse:
+    _check_dataset_size(conn, exam_id)
     tpl = load_template(conn, "full")
     fmt = tpl.styles.number_formats
     rows = query_rank(
@@ -118,6 +172,8 @@ def _export_rank(
         class_ids=None if class_id is not None else _scope_class_ids(user_scope),
     )
 
+    rank_cells = (len(rows) + 1) * 5
+    check_workbook_cells(rank_cells)
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "排名"
@@ -142,8 +198,6 @@ def _export_rank(
         number_formats={1: fmt.rank, 5: fmt.score},
     )
 
-    ws2 = wb.create_sheet("缺考名单")
-    ws2.append(["考号", "姓名", "班级", "缺考科目数"])
     absent_class_ids = (
         [class_id] if class_id is not None else _scope_class_ids(user_scope)
     )
@@ -175,6 +229,9 @@ def _export_rank(
             "class_ids": absent_class_ids,
         },
     ).fetchall()
+    check_workbook_cells(rank_cells + (len(absent) + 1) * 4)
+    ws2 = wb.create_sheet("缺考名单")
+    ws2.append(["考号", "姓名", "班级", "缺考科目数"])
     for a in absent:
         ws2.append([a["student_no"], a["name"], a["class"], a["absent_count"]])
     apply_sheet_style(
@@ -187,17 +244,18 @@ def _export_rank(
     )
 
     filename = f"考试_{'班级' if kind == 'class_rank' else '年级'}排名.xlsx"
-    return _xlsx_response(wb, filename)
+    return _XlsxResponse(wb, filename)
 
 
 def _export_stats(
     conn, exam: dict, caps: dict, user_scope: dict
-) -> StreamingResponse:
+) -> _XlsxResponse:
     if not (caps["can_report_grade"] and caps["view_stats"]):
         raise HTTPException(
             status_code=403,
             detail="无权限：导出统计表（需要年级报告与汇总指标权限）",
         )
+    _check_dataset_size(conn, exam["id"])
     tpl = load_template(conn, "stats")
     data = stats_data(exam["public_id"], conn, _scope_class_ids(user_scope))
     data = filter_stats(
@@ -208,6 +266,11 @@ def _export_stats(
         include_subject=caps["view_subject"],
     )
     styles = tpl.styles
+    g = data["grade"]
+    subject_names = list(g["subject_rates"])
+    grade_rows = int(bool(tpl.title)) + 9 + len(g["total_segments"]) + len(subject_names)
+    class_cells = (len(data["classes"]) + 1) * (5 + len(subject_names))
+    check_workbook_cells(grade_rows * 11 + class_cells)
 
     wb = openpyxl.Workbook()
     ws = wb.active
@@ -221,7 +284,6 @@ def _export_stats(
         title_rows = 1
         row = 2
 
-    g = data["grade"]
     ws.cell(row=row, column=1, value="指标")
     ws.cell(row=row, column=2, value="值")
     row += 1
@@ -288,7 +350,6 @@ def _export_stats(
             ws.print_title_rows = f"{title_rows + 1}:{title_rows + 1}"
 
     ws2 = wb.create_sheet("班级统计")
-    subject_names = list(data["grade"]["subject_rates"].keys())
     ws2.append(
         ["班级", "人数", "总分均", "最高", "最低"]
         + [f"{name}均" for name in subject_names]
@@ -320,7 +381,7 @@ def _export_stats(
         },
     )
 
-    return _xlsx_response(wb, "考试统计.xlsx")
+    return _XlsxResponse(wb, "考试统计.xlsx")
 
 
 @router.get("/exams/{exam_pid}/export.xlsx")
@@ -333,6 +394,7 @@ def export_xlsx(
     conn=Depends(get_db),
     user=Depends(require_capability("export")),
     user_scope=Depends(get_user_scope),
+    _slot=Depends(_reserve_export, scope="function"),
 ):
     exam_id = exam["id"]
     caps = capabilities_for(user)
@@ -345,19 +407,8 @@ def export_xlsx(
     }
 
     if kind == "full":
-        write_audit(
-            conn,
-            actor=user["username"],
-            action="export.download",
-            table_name="exports",
-            record_id=str(exam_id),
-            new_value=audit_payload,
-        )
-        return _export_full(
-            conn, exam, scope, user_scope, caps
-        )
-
-    if kind in ("grade_rank", "class_rank"):
+        response = _export_full(conn, exam, scope, user_scope, caps)
+    elif kind in ("grade_rank", "class_rank"):
         if kind == "grade_rank" and not caps["can_rank_grade"]:
             raise HTTPException(status_code=403, detail="无权限：导出年级排名")
         if kind == "class_rank" and not caps["can_rank_class"]:
@@ -377,6 +428,16 @@ def export_xlsx(
             assert_subject_allowed(user_scope, subject_id)
         if class_id is not None:
             assert_class_allowed(user_scope, class_id)
+        response = _export_rank(conn, exam_id, kind, subject_id, class_id, user_scope)
+    elif kind == "stats":
+        response = _export_stats(conn, exam, caps, user_scope)
+    else:
+        raise HTTPException(
+            status_code=400,
+            detail="kind 只支持 full / grade_rank / class_rank / stats",
+        )
+
+    try:
         write_audit(
             conn,
             actor=user["username"],
@@ -385,22 +446,8 @@ def export_xlsx(
             record_id=str(exam_id),
             new_value=audit_payload,
         )
-        return _export_rank(
-            conn, exam_id, kind, subject_id, class_id, user_scope
-        )
-
-    if kind == "stats":
-        write_audit(
-            conn,
-            actor=user["username"],
-            action="export.download",
-            table_name="exports",
-            record_id=str(exam_id),
-            new_value=audit_payload,
-        )
-        return _export_stats(conn, exam, caps, user_scope)
-
-    raise HTTPException(
-        status_code=400,
-        detail="kind 只支持 full / grade_rank / class_rank / stats",
-    )
+        conn.commit()
+    except BaseException:
+        response.file.close()
+        raise
+    return response

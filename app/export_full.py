@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from decimal import Decimal
 
-from .xlsx_style import apply_sheet_style
+from .xlsx_style import apply_sheet_style, check_workbook_cells
 
 _INVALID_SHEET_CHARS = re.compile(r"[\[\]:*?/\\\x00-\x1f]")
 
@@ -385,7 +385,6 @@ def build_full_workbook(
     allowed_class_ids：数据范围过滤（排名仍按全量数据计算，仅裁剪输出）。
     capabilities：按能力裁剪总分/排名/单科列。
     """
-    ranks = build_rankings(data)
     columns = build_columns(data, tpl, capabilities)
     by_total = capabilities is None or bool(capabilities.get("view_total"))
     exam_name = data["exam"]["name"]
@@ -396,6 +395,13 @@ def build_full_workbook(
     if scope == "all":
         want_grade = tpl.sheets.grade
         want_classes = tpl.sheets.classes
+
+    visible_students = [st for st in data["students"] if allowed_class_ids is None or st["class_id"] in allowed_class_ids]
+    class_sheets = len({st["class_id"] for st in visible_students}) if want_classes else 0
+    rows = len(visible_students) * (int(want_grade) + int(want_classes))
+    rows += (int(want_grade) + class_sheets) * (1 + bool(title))
+    check_workbook_cells(rows * max(1, len(columns)))
+    ranks = build_rankings(data)
 
     created: list[str] = []
     if want_grade:

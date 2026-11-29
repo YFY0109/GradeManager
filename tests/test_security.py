@@ -32,6 +32,7 @@ from app.export_config import FieldConfig, FullTemplate, StatsTemplate
 from app.export_full import build_full_workbook
 from app.login_limits import AccountBackoff, SourceBudget
 from app.main import app
+from app.routers import export as export_router
 from app.schemas import ExamCreate, ExamUpdate, LoginIn, ScoreBatch, ScoreItem, UserUpdate
 from scripts.init_admin import initialize_admin
 from scripts.maintain_db import archive_audit_batch, purge_expired_sessions
@@ -509,6 +510,7 @@ class PostgresSecurity(unittest.TestCase):
                 params['class_pid'] = self.classes[0]
             response = self.client.get(url + '/export.xlsx', params=params)
             self.assertEqual(response.status_code, 200)
+            self.assertEqual(int(response.headers['content-length']), len(response.content))
             if kind == 'full':
                 self.assertIn('%2F', response.headers['content-disposition'])
             with ZipFile(io.BytesIO(response.content)) as archive:
@@ -520,3 +522,22 @@ class PostgresSecurity(unittest.TestCase):
             self.assertTrue(any(cell.data_type == 's' and str(cell.value).startswith('=') for cell in cells))
             self.assertFalse(any(cell.data_type == 'f' for cell in cells))
             workbook.close()
+
+    def test_exports_enforce_dataset_workbook_and_concurrency_limits(self):
+        self.as_user("root-fixture")
+        path = f"/api/exams/{self.exams[0]}/export.xlsx"
+        with patch.object(export_router, "MAX_EXPORT_SCORE_ROWS", 1):
+            self.assertEqual(self.client.get(path, params={"kind": "full"}).status_code, 413)
+        with patch("app.xlsx_style.MAX_WORKBOOK_CELLS", 1):
+            for kind in ("full", "stats", "grade_rank"):
+                with self.subTest(kind=kind):
+                    self.assertEqual(self.client.get(path, params={"kind": kind}).status_code, 413)
+        export_router._export_slots.acquire()
+        try:
+            busy = self.client.get(path)
+            self.assertEqual(busy.status_code, 429)
+            self.assertIn("retry-after", busy.headers)
+        finally:
+            export_router._export_slots.release()
+        self.assertEqual(self.client.get(path).status_code, 200)
+        self.assertEqual(self.conn.execute("SELECT count(*) AS n FROM audit_logs WHERE action = 'export.download'").fetchone()["n"], 1)
