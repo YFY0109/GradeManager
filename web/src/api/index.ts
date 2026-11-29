@@ -23,7 +23,7 @@ import type {
 
 export const authApi = {
   login: (username: string, password: string) =>
-    http.post<{ access_token: string; role: string }>('/auth/login', {
+    http.post<{ role: string | null; must_change_password: boolean }>('/auth/login', {
       username,
       password,
     }),

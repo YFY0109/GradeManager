@@ -25,6 +25,8 @@ uv run python scripts/db_exec.py db/schema.sql
 uv run python scripts/db_exec.py db/002_m2_enhancements.sql
 uv run python scripts/db_exec.py db/003_m3_auth.sql
 uv run python scripts/db_exec.py db/004_roles.sql
+uv run python scripts/db_exec.py db/005_finite_scores.sql
+uv run python scripts/db_exec.py db/006_revoked_sessions.sql
 ```
 
 `init_env.py` 会为新环境生成 `.env` 和随机的 `GM_JWT_SECRET`。应用的数据库连接由 `.env` 中的 `GM_DSN` 指定。

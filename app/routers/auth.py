@@ -2,6 +2,7 @@
 
 import datetime as dt
 
+import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from ..audit import write_audit
@@ -10,7 +11,9 @@ from ..auth import (
     JWT_EXPIRE_MINUTES,
     create_token,
     current_user,
+    decode_token,
     hash_password,
+    token_digest,
     validate_password,
     verify_password,
 )
@@ -24,10 +27,7 @@ from ..login_limits import failure_audits
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
-@router.post("/login")
-def login(
-    body: LoginIn, request: Request, response: Response, conn=Depends(get_db)
-):
+def _authenticate(body: LoginIn, request: Request, conn):
     now = dt.datetime.now(dt.timezone.utc)
     ip = client_ip(request)
     row = conn.execute(
@@ -73,6 +73,12 @@ def login(
     token = create_token(
         row["id"], row["username"], row["role"], row["token_version"]
     )
+    return row, token
+
+
+@router.post("/login")
+def login(body: LoginIn, request: Request, response: Response, conn=Depends(get_db)):
+    row, token = _authenticate(body, request, conn)
     response.set_cookie(
         COOKIE_NAME,
         token,
@@ -83,16 +89,36 @@ def login(
         path="/",
     )
     return {
-        "access_token": token,
-        "token_type": "bearer",
         "role": row["role"],
         "must_change_password": row["must_change_password"],
     }
 
 
+@router.post("/token")
+def issue_bearer(body: LoginIn, request: Request, conn=Depends(get_db)):
+    """显式为非浏览器客户端签发 Bearer，不同时设置 Cookie。"""
+    _, token = _authenticate(body, request, conn)
+    return {"access_token": token, "token_type": "bearer"}
+
+
 @router.post("/logout")
-def logout(response: Response):
-    response.delete_cookie(COOKIE_NAME, path="/")
+def logout(request: Request, response: Response, conn=Depends(get_db)):
+    scheme, _, bearer = request.headers.get("authorization", "").partition(" ")
+    tokens = {request.cookies.get(COOKIE_NAME), bearer if scheme.lower() == "bearer" else None}
+    for token in tokens:
+        if not token:
+            continue
+        try:
+            payload = decode_token(token)
+        except jwt.PyJWTError:
+            continue
+        conn.execute(
+            "INSERT INTO revoked_sessions (digest, expires_at) VALUES (%s, to_timestamp(%s)) "
+            "ON CONFLICT (digest) DO NOTHING", (token_digest(token), payload["exp"]),
+        )
+        conn.execute("DELETE FROM revoked_sessions WHERE expires_at <= now()")
+    conn.commit()
+    response.delete_cookie(COOKIE_NAME, path="/", httponly=True, secure=not DEVELOPMENT or is_https(request))
     return {"ok": True}
 
 

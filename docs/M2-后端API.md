@@ -32,8 +32,9 @@ uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
 ## 认证
 
 ```text
-POST /api/auth/login   {"username": "admin", "password": "..."}  → {"access_token": ...}
-后续：Authorization: Bearer <token>
+POST /api/auth/login   浏览器同源登录，设置 HttpOnly Cookie，不在 JSON 中返回 token
+POST /api/auth/token   脚本登录，返回 access_token；后续使用 Authorization: Bearer <token>
+POST /api/auth/logout  撤销当前会话并清理 Cookie
 GET  /api/auth/me
 ```
 

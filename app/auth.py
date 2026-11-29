@@ -1,6 +1,7 @@
 """认证：密码哈希 + JWT + 会话校验。"""
 
 import datetime as dt
+import hashlib
 import secrets
 from contextlib import contextmanager
 from threading import BoundedSemaphore
@@ -67,9 +68,18 @@ def create_token(user_id: int, username: str, role: str, token_version: int) -> 
         "role": role,
         "ver": token_version,
         "iat": now,
+        "jti": secrets.token_urlsafe(24),
         "exp": now + dt.timedelta(minutes=JWT_EXPIRE_MINUTES),
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALG)
+
+
+def token_digest(token: str) -> bytes:
+    return hashlib.sha256(token.encode()).digest()
+
+
+def decode_token(token: str) -> dict:
+    return jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALG], options={"require": ["uid", "ver", "exp"]})
 
 
 def current_user(
@@ -82,7 +92,7 @@ def current_user(
     if not token:
         raise HTTPException(status_code=401, detail="未登录")
     try:
-        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALG])
+        payload = decode_token(token)
     except jwt.PyJWTError:
         raise HTTPException(status_code=401, detail="登录已过期或 token 无效")
 
@@ -95,8 +105,9 @@ def current_user(
         SELECT id, username, role, display_name, status, token_version,
                permissions, must_change_password
         FROM users WHERE id = %s
+          AND NOT EXISTS (SELECT 1 FROM revoked_sessions WHERE digest = %s)
         """,
-        (uid,),
+        (uid, token_digest(token)),
     ).fetchone()
     if row is None or row["status"] != "active":
         raise HTTPException(status_code=401, detail="账号不存在或已被禁用")
