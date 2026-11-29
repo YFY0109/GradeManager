@@ -41,7 +41,7 @@ unset ADMIN_PASSWORD
 GM_ENV=development uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-proxy-headers
 ```
 
-仅开发模式允许本机 HTTP 和 <http://127.0.0.1:8000/docs>。生产环境默认要求 HTTPS 并关闭 API 文档。
+仅开发模式允许本机 HTTP 和 <http://127.0.0.1:8000/docs>。生产要求配置 `GM_PUBLIC_ORIGIN`（如 `https://grade.example.com`），并关闭 API 文档。
 
 ### 3. 启动前端
 

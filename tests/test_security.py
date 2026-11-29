@@ -21,16 +21,18 @@ from psycopg.rows import dict_row
 from pydantic import ValidationError
 from starlette.requests import Request
 
+ORIGIN = "https://grade.example.test"
 os.environ.setdefault("GM_JWT_SECRET", secrets.token_urlsafe(32))
+os.environ.setdefault("GM_PUBLIC_ORIGIN", ORIGIN)
 
 from app import auth, request_security
+from app.config import parse_origin, parse_trusted_proxies
 from app.db import get_db
 from app.export_config import FieldConfig, FullTemplate, StatsTemplate
 from app.login_limits import AccountBackoff, SourceBudget
 from app.main import app
 from app.schemas import ExamCreate, ExamUpdate, LoginIn, ScoreBatch, ScoreItem, UserUpdate
 
-ORIGIN = "https://grade.example.test"
 PASSWORD = "sample password for fixtures"
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -117,6 +119,23 @@ class SecurityBoundaries(unittest.TestCase):
         self.assertTrue(request_security.is_https(request("127.0.0.1")))
         self.assertEqual(request_security.client_ip(request("192.0.2.9")), "192.0.2.9")
         self.assertFalse(request_security.is_https(request("192.0.2.9")))
+        self.assertEqual([str(n) for n in parse_trusted_proxies("127.0.0.1, ::1,10.0.0.0/24")],
+                         ["127.0.0.1/32", "::1/128", "10.0.0.0/24"])
+        with self.assertRaisesRegex(RuntimeError, "GM_TRUSTED_PROXIES.*10.0.0.1/24"):
+            parse_trusted_proxies("10.0.0.1/24")
+
+    def test_production_host_and_origin_are_canonical(self):
+        with patch.object(request_security, "DEVELOPMENT", False), patch.object(request_security, "PUBLIC_ORIGIN", parse_origin(ORIGIN)):
+            client = TestClient(app, base_url=ORIGIN)
+            for host in ("wrong.example.test", "grade.example.test:8443", "grade.example.test/path"):
+                with self.subTest(host=host):
+                    self.assertEqual(client.get("/health", headers={"Host": host}).status_code, 400)
+            self.assertEqual(client.get("/health", headers={"Host": "GRADE.EXAMPLE.TEST:443"}).status_code, 200)
+            self.assertEqual(client.get("/health", headers=[("Host", "grade.example.test")] * 2).status_code, 400)
+            self.assertEqual(client.post("/api/auth/login", json={}, headers={"Origin": ORIGIN + "/path"}).status_code, 403)
+            self.assertEqual(client.post("/api/auth/login", json={}, headers=[("Origin", ORIGIN)] * 2).status_code, 403)
+            with TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 40100)) as probe:
+                self.assertEqual(probe.get("/health").status_code, 200)
 
     def test_request_policy_before_database(self):
         with patch.object(request_security, "DEVELOPMENT", False):

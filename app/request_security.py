@@ -1,13 +1,12 @@
 """HTTP 入口策略。部署时由本机 Nginx 覆盖转发头，Uvicorn 保留 socket 对端。"""
 
 from ipaddress import ip_address
-from urllib.parse import urlsplit
 
 from starlette.datastructures import MutableHeaders
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
-from .config import DEVELOPMENT, TRUSTED_PROXIES
+from .config import DEVELOPMENT, PUBLIC_ORIGIN, TRUSTED_PROXIES, parse_origin
 from .login_limits import login_attempts
 
 MAX_BODY_BYTES = 1024 * 1024
@@ -45,19 +44,6 @@ def is_https(request: Request) -> bool:
     return _trusted(peer) and request.headers.getlist("x-forwarded-proto") == ["https"]
 
 
-def _origin(url: str):
-    try:
-        parts = urlsplit(url)
-        if not parts.hostname or parts.username is not None or parts.password is not None:
-            return None
-        if parts.scheme not in ("http", "https"):
-            return None
-        port = parts.port if parts.port is not None else (443 if parts.scheme == "https" else 80)
-        return parts.scheme, parts.hostname, port
-    except ValueError:
-        return None
-
-
 class RequestSecurity:
     def __init__(self, app):
         self.app = app
@@ -66,7 +52,7 @@ class RequestSecurity:
         if scope["type"] != "http":
             return await self.app(scope, receive, send)
         request = Request(scope, receive)
-        path = request.url.path.rstrip("/")
+        path = scope["path"].rstrip("/")
         api = path == "/api" or path.startswith("/api/")
         secure = is_https(request)
 
@@ -91,13 +77,20 @@ class RequestSecurity:
             local = _address(client_ip(request))
             if not (DEVELOPMENT and local and local.is_loopback):
                 return await reject(403, "请通过 HTTPS 访问")
+        hosts = request.headers.getlist("host")
+        scheme = "https" if secure else "http"
+        host_origin = parse_origin(f"{scheme}://{hosts[0]}") if len(hosts) == 1 else None
+        target = PUBLIC_ORIGIN if not DEVELOPMENT else host_origin
+        peer = _address(request.client.host) if request.client else None
+        local_health = path == "/health" and not secure and peer and peer.is_loopback
+        if not local_health and (host_origin is None or host_origin != target):
+            return await reject(400, "无效的站点 Host")
         if api and request.method not in ("GET", "HEAD", "OPTIONS"):
-            source = request.headers.get("origin", request.headers.get("referer"))
+            origins = request.headers.getlist("origin")
+            sources = origins or request.headers.getlist("referer")
             needs_origin = "gm_token" in request.cookies or path == "/api/auth/login"
-            if source is not None or needs_origin:
-                scheme = "https" if secure else "http"
-                target = _origin(f"{scheme}://{request.headers.get('host', '')}")
-                if target is None or _origin(source or "") != target:
+            if sources or needs_origin:
+                if len(sources) != 1 or parse_origin(sources[0], referer=not origins) != target:
                     return await reject(403, "请求来源与站点不一致")
 
         if path in ("/api/auth/login", "/api/auth/token") and request.method == "POST":

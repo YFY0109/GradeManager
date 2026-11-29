@@ -7,7 +7,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from .db import create_pool
-from .config import DEVELOPMENT
+from .config import DEVELOPMENT, PUBLIC_ORIGIN
 from .request_security import RequestSecurity
 
 from .routers import (
@@ -30,6 +30,9 @@ async def lifespan(app: FastAPI):
         app.state.db_pool = pool
         yield
 
+
+if not DEVELOPMENT and PUBLIC_ORIGIN is None:
+    raise RuntimeError("生产需设置 GM_PUBLIC_ORIGIN，例如 https://grade.example.com")
 
 app = FastAPI(
     lifespan=lifespan,
