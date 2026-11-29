@@ -21,7 +21,7 @@ from ..auth import (
 )
 from ..config import DEVELOPMENT, JWT_SECRET
 from ..db import get_db
-from ..login_limits import account_backoff, unknown_backoff
+from ..login_limits import account_backoff
 from ..permissions import capabilities_for, load_scope
 from ..request_security import client_ip, is_https
 from ..schemas import ChangePasswordIn, LoginIn
@@ -62,18 +62,21 @@ def _authenticate(body: LoginIn, request: Request, conn):
     ).fetchone()
 
     key = hmac.digest(JWT_SECRET.encode(), f"login:{body.username}".encode(), "sha256")
-    backoff = account_backoff if row else unknown_backoff
-    throttled = not backoff.begin(key)
+    # 未知或停用账号仅走廉价失败路径，不占用密码哈希槽。
+    if row is None or row["status"] != "active":
+        _record_login_failure(conn, row, key, ip, throttled=False)
+        raise HTTPException(401, "用户名或密码错误")
+
+    throttled = not account_backoff.begin(key)
     failed = None
     if not throttled:
         try:
-            password_hash = row["password_hash"] if row and row["status"] == "active" else None
-            failed = not verify_password(password_hash, body.password, wait=0.25)
+            failed = not verify_password(row["password_hash"], body.password, wait=0.25)
         except PasswordWorkBusy:
             _record_login_failure(conn, row, key, ip, throttled=True)
             raise
         finally:
-            backoff.finish(key, failed=failed)
+            account_backoff.finish(key, failed=failed)
     if throttled or failed:
         _record_login_failure(conn, row, key, ip, throttled=throttled)
         raise HTTPException(401, "用户名或密码错误")

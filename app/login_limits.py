@@ -5,6 +5,10 @@ from dataclasses import dataclass
 from threading import Lock
 from time import monotonic
 
+MAX_ACCOUNT_DELAY = 120
+FAILURE_DECAY_SECONDS = 15 * 60
+MAX_FAILURE_COUNT = 10  # 第 10 次失败达到退避上限。
+
 
 class SourceBudget:
     def __init__(self, seconds: int, per_source: int, max_sources: int):
@@ -64,9 +68,10 @@ class AccountBackoff:
             now = monotonic()
             previous = self.failures.get(key)
             count = 1
-            if previous and now - previous.recorded_at < 300:
-                count = min(previous.count + 1, 6)
-            delay = 0 if count < 3 else 2 ** (count - 3)
+            if previous:
+                decay = int(now - previous.recorded_at) // FAILURE_DECAY_SECONDS
+                count = min(max(previous.count - decay, 0) + 1, MAX_FAILURE_COUNT)
+            delay = 0 if count < 3 else min(2 ** (count - 3), MAX_ACCOUNT_DELAY)
             self.failures[key] = Failures(count, now, now + delay)
             self.failures.move_to_end(key)
             if len(self.failures) > self.max_accounts:
@@ -75,5 +80,3 @@ class AccountBackoff:
 
 login_attempts = SourceBudget(seconds=60, per_source=600, max_sources=4096)
 account_backoff = AccountBackoff()
-# 不存在的用户名不能挤掉真实账号的退避状态。
-unknown_backoff = AccountBackoff(max_accounts=1024)

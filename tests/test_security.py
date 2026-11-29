@@ -75,7 +75,7 @@ class SecurityBoundaries(unittest.TestCase):
     def test_account_backoff_is_bounded_and_does_not_extend_on_denial(self):
         backoff = AccountBackoff(max_accounts=2)
         with patch("app.login_limits.monotonic", return_value=10) as now:
-            for delay in (0, 0, 1, 2, 4, 8, 8):
+            for delay in (0, 0, 1, 2, 4, 8, 16, 32, 64, 120, 120):
                 self.assertTrue(backoff.begin(b"a"))
                 self.assertFalse(backoff.begin(b"a"))
                 backoff.finish(b"a", failed=True)
@@ -83,6 +83,11 @@ class SecurityBoundaries(unittest.TestCase):
                     now.return_value += delay - 0.5
                     self.assertFalse(backoff.begin(b"a"))
                     now.return_value += 0.5
+            now.return_value += 30 * 60
+            self.assertTrue(backoff.begin(b"a"))
+            backoff.finish(b"a", failed=True)
+            self.assertEqual(backoff.failures[b"a"].count, 9)
+            now.return_value += 64
             self.assertTrue(backoff.begin(b"a"))
             backoff.finish(b"a", failed=False)
             self.assertNotIn(b"a", backoff.failures)
@@ -242,7 +247,6 @@ class PostgresSecurity(unittest.TestCase):
         self.addCleanup(self.client.close)
         self.enterContext(patch("app.request_security.login_attempts", SourceBudget(60, 600, 4096)))
         self.enterContext(patch("app.routers.auth.account_backoff", AccountBackoff()))
-        self.enterContext(patch("app.routers.auth.unknown_backoff", AccountBackoff(max_accounts=2)))
 
     def ids(self, table):
         return [str(row["public_id"]) for row in self.conn.execute(f"SELECT public_id FROM {table} ORDER BY id")]
@@ -282,7 +286,7 @@ class PostgresSecurity(unittest.TestCase):
             for client, username in zip((self.client, other) * 4, names):
                 failure = client.post("/api/auth/token", json={"username": username, "password": "wrong"})
                 self.assertEqual((failure.status_code, failure.json()["detail"]), (401, "用户名或密码错误"))
-            self.assertEqual(verify.call_count, 7)
+            self.assertEqual(verify.call_count, 4)
         with patch("app.routers.auth.verify_password", side_effect=auth.PasswordWorkBusy()):
             busy = self.client.post("/api/auth/token", json={"username": "writer", "password": "wrong"})
             self.assertEqual(busy.status_code, 429)
