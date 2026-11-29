@@ -139,7 +139,6 @@ def logout(request: Request, response: Response, conn=Depends(get_db)):
             "INSERT INTO revoked_sessions (digest, expires_at) VALUES (%s, to_timestamp(%s)) "
             "ON CONFLICT (digest) DO NOTHING", (token_digest(token), payload["exp"]),
         )
-        conn.execute("DELETE FROM revoked_sessions WHERE expires_at <= now()")
     conn.commit()
     response.delete_cookie(COOKIE_NAME, path="/", httponly=True, secure=not DEVELOPMENT or is_https(request))
     return {"ok": True}

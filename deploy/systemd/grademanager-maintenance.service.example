@@ -1,0 +1,10 @@
+[Unit]
+Description=GradeManager database maintenance
+
+[Service]
+Type=oneshot
+User=grademanager
+WorkingDirectory=/path/to/GradeManager
+ExecStart=/path/to/GradeManager/.venv/bin/python scripts/maintain_db.py
+UMask=0077
+TimeoutStartSec=10min

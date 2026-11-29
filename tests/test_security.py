@@ -33,6 +33,7 @@ from app.login_limits import AccountBackoff, SourceBudget
 from app.main import app
 from app.schemas import ExamCreate, ExamUpdate, LoginIn, ScoreBatch, ScoreItem, UserUpdate
 from scripts.init_admin import initialize_admin
+from scripts.maintain_db import purge_expired_sessions
 from scripts.publish_exams import publish_exams
 
 PASSWORD = "sample password for fixtures"
@@ -269,6 +270,13 @@ class PostgresSecurity(unittest.TestCase):
         self.assertEqual({row['record_id']: (row['new_value']['count'], row['new_value']['throttled']) for row in rows}, {
             str(self.users['reader']['id']): (4, 1), str(self.users['writer']['id']): (2, 1), None: (3, 0),
         })
+
+    def test_maintenance_removes_only_expired_revocations(self):
+        self.conn.execute("INSERT INTO revoked_sessions VALUES (%s, now() - interval '1 minute'), (%s, now() + interval '1 minute')",
+                          (b"expired", b"still-revoked"))
+        self.assertEqual(purge_expired_sessions(self.conn), 1)
+        self.assertEqual(purge_expired_sessions(self.conn), 0)
+        self.assertEqual(self.conn.execute("SELECT digest FROM revoked_sessions").fetchone()["digest"], b"still-revoked")
 
     def test_reset_hierarchy_and_forced_change(self):
         self.as_user("manager")
