@@ -6,10 +6,12 @@
     <el-card>
       <el-form :inline="true" @submit.prevent="search">
         <el-form-item label="操作者">
-          <el-input v-model="actor" placeholder="完整用户名" clearable />
+          <el-input v-model="actor" placeholder="完整用户名（系统填 auth）" clearable />
         </el-form-item>
         <el-form-item label="操作">
-          <el-input v-model="action" placeholder="例如 score.update" clearable />
+          <el-select v-model="action" class="action-filter" placeholder="选择操作" filterable allow-create default-first-option clearable>
+            <el-option v-for="(label, code) in AUDIT_ACTIONS" :key="code" :label="label" :value="code" />
+          </el-select>
         </el-form-item>
         <el-form-item label="日期">
           <el-date-picker
@@ -26,17 +28,16 @@
         </el-form-item>
       </el-form>
 
-      <el-table v-loading="loading" :data="entries" row-key="id" :empty-text="emptyText">
+      <el-table v-loading="loading" :data="rows" row-key="id" :empty-text="emptyText">
         <el-table-column label="时间" width="178">
-          <template #default="{ row }">{{ formatTime(row.created_at) }}</template>
+          <template #default="{ row }">{{ formatAuditTime(row.entry.created_at) }}</template>
         </el-table-column>
-        <el-table-column prop="actor" label="操作者" min-width="120" show-overflow-tooltip />
-        <el-table-column prop="action" label="操作" min-width="170" show-overflow-tooltip />
-        <el-table-column prop="table_name" label="数据表" min-width="100" />
-        <el-table-column prop="record_id" label="记录 ID" min-width="110" show-overflow-tooltip />
+        <el-table-column prop="actor" label="操作者" min-width="135" show-overflow-tooltip />
+        <el-table-column prop="action" label="操作" min-width="145" show-overflow-tooltip />
+        <el-table-column prop="summary" label="摘要" min-width="310" show-overflow-tooltip />
         <el-table-column label="查看" width="80">
           <template #default="{ row }">
-            <el-button link type="primary" @click="showDetails(row)">详情</el-button>
+            <el-button link type="primary" @click="showDetails(row.entry)">详情</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -50,23 +51,35 @@
       />
     </el-card>
 
-    <el-dialog v-model="detailsOpen" title="审计详情" width="min(720px, 92vw)">
-      <template v-if="selected">
-        <p>{{ selected.action }} · {{ selected.actor }} · {{ formatTime(selected.created_at) }}</p>
-        <p v-if="selected.record_id">记录 ID：{{ selected.record_id }}</p>
-        <h4>变更前</h4>
-        <pre>{{ formatPayload(selected.old_value) }}</pre>
-        <h4>变更后</h4>
-        <pre>{{ formatPayload(selected.new_value) }}</pre>
+    <el-dialog v-model="detailsOpen" title="审计详情" width="min(760px, 92vw)" destroy-on-close>
+      <template v-if="selected && detail">
+        <el-descriptions :column="1" size="small" border>
+          <el-descriptions-item label="操作">{{ auditAction(selected) }}</el-descriptions-item>
+          <el-descriptions-item label="操作者">{{ auditActor(selected) }}</el-descriptions-item>
+          <el-descriptions-item label="时间">{{ formatAuditTime(selected.created_at) }}</el-descriptions-item>
+          <el-descriptions-item label="摘要">{{ auditSummary(selected) }}</el-descriptions-item>
+        </el-descriptions>
+        <p v-if="selected.context" class="audit-note">系统补充的关联名称取自当前资料。</p>
+        <el-table v-if="detail.fields.length" :data="detail.fields" class="audit-fields" size="small" border>
+          <el-table-column prop="label" label="字段" width="145" />
+          <el-table-column v-if="detail.compares" prop="before" label="变更前" min-width="150" />
+          <el-table-column prop="after" :label="detail.compares ? '变更后' : '记录值'" min-width="150" />
+        </el-table>
+        <p v-else class="audit-note">本条没有记录字段明细。</p>
+        <details class="raw-audit">
+          <summary>原始记录</summary>
+          <pre>{{ rawRecord }}</pre>
+        </details>
       </template>
     </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { auditApi } from '../api'
 import type { AuditLog } from '../types'
+import { AUDIT_ACTIONS, auditAction, auditActor, auditDetails, auditSummary, formatAuditTime } from './auditLog'
 
 const PAGE_SIZE = 50
 const page = ref(1)
@@ -81,18 +94,17 @@ const emptyText = ref('暂无审计日志')
 const selected = ref<AuditLog | null>(null)
 const detailsOpen = ref(false)
 
-const timeFormat = new Intl.DateTimeFormat('zh-CN', {
-  year: 'numeric', month: '2-digit', day: '2-digit',
-  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-})
-
-function formatTime(value: string) {
-  return timeFormat.format(new Date(value))
-}
-
-function formatPayload(value: AuditLog['new_value']) {
-  return value === null ? '—' : JSON.stringify(value, null, 2)
-}
+const rows = computed(() => entries.value.map((entry) => ({
+  id: entry.id,
+  entry,
+  action: auditAction(entry),
+  actor: auditActor(entry),
+  summary: auditSummary(entry),
+})))
+const detail = computed(() => selected.value && auditDetails(selected.value))
+const rawRecord = computed(() => selected.value ? JSON.stringify(
+  Object.fromEntries(Object.entries(selected.value).filter(([key]) => key !== 'context')), null, 2,
+) : '')
 
 function showDetails(entry: AuditLog) {
   selected.value = entry
@@ -126,6 +138,7 @@ watch([page, filters], async ([currentPage, currentFilters], _previous, onCleanu
       ...currentFilters,
       limit: PAGE_SIZE,
       offset: (currentPage - 1) * PAGE_SIZE,
+      include_context: true,
     }, controller.signal)
     if (!controller.signal.aborted) {
       entries.value = data.items
@@ -143,10 +156,33 @@ watch([page, filters], async ([currentPage, currentFilters], _previous, onCleanu
 </script>
 
 <style scoped>
+.action-filter {
+  width: 192px;
+}
+
 .audit-pagination {
   justify-content: flex-end;
   flex-wrap: wrap;
   margin-top: 16px;
+}
+
+.audit-note {
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+}
+
+.audit-fields,
+.raw-audit {
+  margin-top: 12px;
+}
+
+.audit-fields :deep(.cell) {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.raw-audit summary {
+  cursor: pointer;
 }
 
 pre {

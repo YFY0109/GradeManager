@@ -141,13 +141,20 @@ export interface Stats {
 
 export interface AuditLog {
   id: number
-  actor: string
+  actor: string | null
   action: string
   table_name: string
   record_id: string | null
   old_value: Record<string, unknown> | null
   new_value: Record<string, unknown> | null
   created_at: string
+  context?: {
+    exam?: string
+    student?: string
+    class?: string
+    subject?: string
+    username?: string
+  }
 }
 
 export interface SubjectStat {

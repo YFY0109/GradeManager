@@ -331,6 +331,36 @@ class PostgresSecurity(unittest.TestCase):
         self.assertEqual(response.json()["total"], 2)
         self.assertEqual([row["new_value"] for row in response.json()["items"]], [{"kind": "full"}])
 
+    def test_audit_context_resolves_historical_names_within_the_data_boundary(self):
+        self.conn.execute("""
+            INSERT INTO audit_logs(actor, action, table_name, record_id, old_value, new_value) VALUES
+                ('fixture', 'score.update', 'scores', 'exam=1;student=1;subject=1', '{"score":0}', NULL),
+                ('fixture', 'score.create', 'scores', NULL, NULL, '{"exam_id":true,"student_id":"9999999999","subject_id":-1}'),
+                ('fixture', 'user.password_reset', 'users', %s, NULL, NULL),
+                ('fixture', 'export.download', 'exports', '1', NULL, jsonb_build_object(
+                    'kind', 'class_rank', 'class_public_id', %s::text, 'subject_public_id', %s::text));
+        """, (str(self.users['reader']['id']), self.classes[0], self.subjects[1]))
+        self.conn.commit()
+        self.as_user("root-fixture")
+        path = "/api/audit-logs"
+        raw = self.client.get(path).raise_for_status().json()["items"]
+        rows = self.client.get(path, params={"include_context": True}).raise_for_status().json()["items"]
+        self.assertEqual([row.get("context") for row in rows], [
+            {"exam": "示例/考试", "class": "A", "subject": "历史"},
+            {"username": "reader"},
+            None,
+            {"exam": "示例/考试", "student": "=甲", "class": "A", "subject": "=样例科目"},
+        ])
+        self.assertEqual([{k: v for k, v in row.items() if k != "context"} for row in rows], raw)
+        self.assertEqual(raw[-1]["old_value"], {"score": 0})
+        self.assertIsNone(raw[-1]["new_value"])
+
+        self.conn.execute("UPDATE users SET permissions = '{\"view_audit\":true}' WHERE username = 'reader'")
+        self.conn.commit()
+        self.as_user("reader")
+        limited = self.client.get(path, params={"include_context": True}).raise_for_status().json()
+        self.assertEqual(limited["items"], raw)
+
     def test_reset_hierarchy_and_forced_change(self):
         self.as_user("manager")
         for target in ("peer", "root-fixture", "manager"):
