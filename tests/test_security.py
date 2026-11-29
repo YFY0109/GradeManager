@@ -3,10 +3,14 @@
 数据库部分只使用当前连接的 pg_temp 命名空间，不加载业务数据。
 """
 
+import datetime as dt
+import gzip
 import io
+import json
 import math
 import os
 import secrets
+import tempfile
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
@@ -37,7 +41,7 @@ from app.main import app
 from app.routers import export as export_router
 from app.schemas import ExamCreate, ExamUpdate, LoginIn, ScoreBatch, ScoreItem, UserUpdate
 from scripts.init_admin import initialize_admin
-from scripts.maintain_db import archive_audit_batch, purge_expired_sessions
+from scripts.maintain_db import archive_audit_batch, archive_cold_batch, purge_expired_sessions, verify_archive_schema
 from scripts.publish_exams import publish_exams
 
 PASSWORD = "sample password for fixtures"
@@ -357,6 +361,41 @@ class PostgresSecurity(unittest.TestCase):
         self.assertEqual(archive_audit_batch(self.conn, 90), 0)
         self.assertEqual(self.conn.execute("SELECT * FROM audit_logs_archive ORDER BY id").fetchall(), old_rows)
         self.assertEqual(self.conn.execute("SELECT new_value FROM audit_logs").fetchone()["new_value"], {"kind": "stats"})
+
+    def test_archive_schema_reports_missing_rollup_columns_and_can_be_repaired(self):
+        self.conn.execute("ALTER TABLE pg_temp.audit_logs_archive DROP COLUMN login_key")
+        with self.assertRaisesRegex(RuntimeError, "db/007.*db/008"):
+            verify_archive_schema(self.conn)
+        migration = (ROOT / "db" / "008_audit_archive.sql").read_text()
+        migration = migration.replace("CREATE TABLE IF NOT EXISTS", "CREATE TEMP TABLE IF NOT EXISTS")
+        self.conn.execute(migration)
+        verify_archive_schema(self.conn)
+        with self.assertRaisesRegex(psycopg.errors.RaiseException, "007_login_audit_rollups"), self.conn.transaction():
+            self.conn.execute("ALTER TABLE pg_temp.audit_logs DROP COLUMN login_hour")
+            self.conn.execute(migration)
+        verify_archive_schema(self.conn)
+
+    def test_cold_archive_writes_private_files_and_recovers_after_transaction_rollback(self):
+        self.conn.execute("""
+            INSERT INTO audit_logs_archive(id, actor, action, table_name, new_value, created_at) VALUES
+                (10, 'fixture', 'score.update', 'scores', '{"score":1}', now() - interval '400 days'),
+                (20, 'fixture', 'export.download', 'exports', '{"kind":"stats"}', now() - interval '91 days');
+        """)
+        self.conn.commit()
+        cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=365)
+        with tempfile.TemporaryDirectory() as dest:
+            directory = Path(dest)
+            with self.assertRaises(ValueError), self.conn.transaction():
+                self.assertEqual(archive_cold_batch(self.conn, cutoff, directory), 1)
+                raise ValueError("synthetic rollback after file publication")
+            self.assertEqual(archive_cold_batch(self.conn, cutoff, directory), 1)
+            self.assertEqual(archive_cold_batch(self.conn, cutoff, directory), 0)
+            file, = directory.glob("*.jsonl.gz")
+            self.assertEqual(file.stat().st_mode & 0o077, 0)
+            with gzip.open(file, "rt", encoding="utf-8") as source:
+                event, = map(json.loads, source)
+            self.assertEqual((event["id"], event["new_value"]), (10, {"score": 1}))
+        self.assertEqual(self.conn.execute("SELECT id FROM audit_logs_archive").fetchone()["id"], 20)
 
     def test_audit_list_requires_permission_and_paginates(self):
         self.conn.execute("""
