@@ -30,6 +30,9 @@
       <el-form-item v-else label="考试类型">
         {{ examTypeLabel(exam.exam_type) }}
       </el-form-item>
+      <el-form-item v-if="exam" label="发布状态">
+        <el-switch v-model="published" active-text="已发布" inactive-text="草稿" />
+      </el-form-item>
       <el-form-item v-if="!exam && form.exam_type === 'weekly'" label="考试科目" required>
         <el-select
           v-model="form.subject_public_id"
@@ -75,6 +78,7 @@ const props = defineProps<{ exam: ExamInfo | null }>()
 const emit = defineEmits<{ created: [exam: ExamInfo]; updated: [exam: ExamInfo] }>()
 
 const saving = ref(false)
+const published = ref(false)
 const loadingSubjects = ref(false)
 const subjects = ref<Subject[]>([])
 const form = reactive<Required<ExamCreateInput>>({
@@ -85,6 +89,7 @@ const form = reactive<Required<ExamCreateInput>>({
 })
 
 function resetForm() {
+  published.value = props.exam?.status === 'published'
   form.name = props.exam?.name ?? ''
   form.exam_type = 'monthly'
   form.exam_date = props.exam?.exam_date ?? ''
@@ -125,9 +130,11 @@ async function submit() {
   saving.value = true
   try {
     if (exam) {
+      const status = published.value ? 'published' : 'draft'
       const { data } = await examApi.update(exam.public_id, {
         name: form.name === exam.name ? undefined : name,
         exam_date: examDate === exam.exam_date ? undefined : examDate,
+        status: status === exam.status ? undefined : status,
       })
       ElMessage.success('考试信息已保存')
       emit('updated', data)
@@ -139,7 +146,7 @@ async function submit() {
         subject_public_id: form.exam_type === 'weekly' ? form.subject_public_id : undefined,
       })
       ElMessage.success('考试已创建')
-      emit('created', { ...data, exam_type: form.exam_type, exam_date: examDate })
+      emit('created', { ...data, exam_type: form.exam_type, exam_date: examDate, status: 'draft' })
     }
     visible.value = false
   } catch {

@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from ..auth import current_user
 from ..db import get_db
+from ..exam_access import visible_exam
 from ..permissions import (
     assert_class_allowed,
     capabilities_for,
@@ -20,7 +21,7 @@ from .rankings import _class_id, _exam_id
 router = APIRouter(
     prefix="/api",
     tags=["overview"],
-    dependencies=[Depends(current_user)],
+    dependencies=[Depends(visible_exam)],
     responses={
         401: {"description": "未登录或 token 无效"},
         403: {"description": "无权访问该班级"},

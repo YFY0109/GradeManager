@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from ..audit import write_audit
 from ..auth import current_user
 from ..db import get_db
+from ..exam_access import visible_exam, visible_exams
 from ..permissions import (
     assert_class_allowed,
     capabilities_for,
@@ -63,15 +64,8 @@ def list_subjects(conn=Depends(get_db), scope=Depends(get_user_scope)):
 
 
 @router.get("/exams")
-def list_exams(conn=Depends(get_db)):
-    return conn.execute(
-        """
-        SELECT e.public_id, e.name, e.exam_type, e.exam_date, e.status,
-               (SELECT count(*) FROM scores s WHERE s.exam_id = e.id) AS score_rows
-        FROM exams e
-        ORDER BY e.id DESC
-        """
-    ).fetchall()
+def list_exams(conn=Depends(get_db), user=Depends(current_user), scope=Depends(get_user_scope)):
+    return [{k: v for k, v in row.items() if k != "id"} for row in visible_exams(conn, user, scope)]
 
 
 def _ensure_exam_name_available(conn, name: str, excluding_exam_id: int | None = None):
@@ -163,25 +157,19 @@ def create_exam(
 
 
 @router.get("/exams/{exam_pid}")
-def exam_detail(exam_pid: UUID, conn=Depends(get_db)):
-    exam = conn.execute(
-        "SELECT public_id, name, exam_type, exam_date, status, created_at "
-        "FROM exams WHERE public_id = %s",
-        (exam_pid,),
-    ).fetchone()
-    if exam is None:
-        raise HTTPException(status_code=404, detail="考试不存在")
-    exam["subjects"] = conn.execute(
+def exam_detail(exam=Depends(visible_exam), conn=Depends(get_db), scope=Depends(get_user_scope)):
+    allowed = None if scope["all_subjects"] else scope["subject_ids"]
+    subjects = conn.execute(
         """
         SELECT s.public_id, s.name, es.full_score
         FROM exam_subjects es
         JOIN subjects s ON s.id = es.subject_id
-        WHERE es.exam_id = (SELECT id FROM exams WHERE public_id = %s)
+        WHERE es.exam_id = %s AND (%s::int[] IS NULL OR es.subject_id = ANY(%s))
         ORDER BY s.sort_order
         """,
-        (exam_pid,),
+        (exam["id"], allowed, allowed),
     ).fetchall()
-    return exam
+    return {**{k: v for k, v in exam.items() if k != "id"}, "subjects": subjects}
 
 
 @router.patch("/exams/{exam_pid}")
@@ -193,20 +181,20 @@ def update_exam(
 ):
     """更新名称和日期，不改变考试的科目快照。"""
     exam = conn.execute(
-        "SELECT id, name, exam_type, exam_date FROM exams WHERE public_id = %s FOR UPDATE",
+        "SELECT id, name, exam_type, exam_date, status FROM exams WHERE public_id = %s FOR UPDATE",
         (exam_pid,),
     ).fetchone()
     if exam is None:
         raise HTTPException(status_code=404, detail="考试不存在")
 
-    previous = {"name": exam["name"], "exam_date": exam["exam_date"]}
+    previous = {key: exam[key] for key in ("name", "exam_date", "status")}
     updated = {**previous, **body.model_dump(exclude_unset=True)}
     if updated != previous:
         if updated["name"] != previous["name"]:
             _ensure_exam_name_available(conn, updated["name"], exam["id"])
         conn.execute(
-            "UPDATE exams SET name = %s, exam_date = %s WHERE id = %s",
-            (updated["name"], updated["exam_date"], exam["id"]),
+            "UPDATE exams SET name = %s, exam_date = %s, status = %s WHERE id = %s",
+            (updated["name"], updated["exam_date"], updated["status"], exam["id"]),
         )
         write_audit(
             conn,
@@ -222,19 +210,13 @@ def update_exam(
 
 @router.get("/exams/{exam_pid}/students")
 def exam_students(
-    exam_pid: UUID,
     class_public_id: UUID | None = None,
+    exam=Depends(visible_exam),
     conn=Depends(get_db),
     user=Depends(require_capability("can_report_class")),
     scope=Depends(get_user_scope),
 ):
-    exam = conn.execute(
-        "SELECT id FROM exams WHERE public_id = %s", (exam_pid,)
-    ).fetchone()
-    if exam is None:
-        raise HTTPException(status_code=404, detail="考试不存在")
-
-    params: dict = {"exam_id": exam["id"]}
+    params: dict = {"exam_id": exam["id"], "class_ids": None if scope["all_classes"] else scope["class_ids"]}
     class_clause = ""
     if class_public_id is not None:
         cls = conn.execute(
@@ -252,21 +234,30 @@ def exam_students(
     params["subject_ids"] = (
         None if scope["all_subjects"] else scope["subject_ids"]
     )
+    caps = capabilities_for(user)
+    params["show_subject"] = caps["view_subject"] or caps["enter_scores"]
+    params["show_total"] = caps["view_total"] and exam["subjects_complete"]
     return conn.execute(
         f"""
         SELECT st.public_id, st.student_no, st.name, c.name AS class,
-               COALESCE(
-                   (SELECT json_object_agg(sub.name, sc.score)
-                    FROM scores sc
-                    JOIN subjects sub ON sub.id = sc.subject_id
-                    WHERE sc.exam_id = %(exam_id)s AND sc.student_id = st.id
-                      AND (%(subject_ids)s::int[] IS NULL
-                           OR sc.subject_id = ANY(%(subject_ids)s))),
-                   '{{}}'::json
-               ) AS scores
+               COALESCE(marks.scores, '{{}}'::json) AS scores,
+               marks.total_score, marks.has_score
         FROM students st
         JOIN classes c ON c.id = st.class_id
+        CROSS JOIN LATERAL (
+            SELECT json_object_agg(sub.name, sc.score) FILTER (
+                       WHERE %(show_subject)s AND (%(subject_ids)s::int[] IS NULL OR sc.subject_id = ANY(%(subject_ids)s))
+                   ) AS scores,
+                   CASE WHEN %(show_total)s AND count(sc.score) = (
+                       SELECT count(*) FROM exam_subjects WHERE exam_id = %(exam_id)s
+                   ) THEN sum(sc.score) END AS total_score,
+                   CASE WHEN %(show_total)s THEN count(sc.score) > 0 END AS has_score
+            FROM scores sc JOIN exam_subjects es ON es.exam_id = sc.exam_id AND es.subject_id = sc.subject_id
+            JOIN subjects sub ON sub.id = sc.subject_id
+            WHERE sc.exam_id = %(exam_id)s AND sc.student_id = st.id
+        ) marks
         WHERE st.status = 'active' {class_clause}
+          AND (%(class_ids)s::int[] IS NULL OR st.class_id = ANY(%(class_ids)s))
           AND EXISTS (
               SELECT 1 FROM scores sc
               WHERE sc.exam_id = %(exam_id)s AND sc.student_id = st.id

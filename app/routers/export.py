@@ -18,6 +18,7 @@ from fastapi.responses import StreamingResponse
 from ..audit import write_audit
 from ..auth import current_user
 from ..db import get_db
+from ..exam_access import visible_exam
 from ..export_config import load_template
 from ..export_full import build_full_workbook, load_full_data
 from ..permissions import (
@@ -41,7 +42,7 @@ from .rankings import (
 router = APIRouter(
     prefix="/api",
     tags=["export"],
-    dependencies=[Depends(current_user)],
+    dependencies=[Depends(visible_exam)],
     responses={
         400: {"description": "请求参数或业务校验错误"},
         401: {"description": "未登录或 token 无效"},

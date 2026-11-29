@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from ..auth import current_user
 from ..db import get_db
+from ..exam_access import visible_exam
 from ..permissions import (
     assert_class_allowed,
     assert_subject_allowed,
@@ -28,7 +29,7 @@ COMMON_RESPONSES = {
 router = APIRouter(
     prefix="/api",
     tags=["rankings"],
-    dependencies=[Depends(current_user)],
+    dependencies=[Depends(visible_exam)],
     responses=COMMON_RESPONSES,
 )
 
@@ -180,7 +181,7 @@ def common_subject_ranks(
         class_id = _class_id(conn, class_pid)
         assert_class_allowed(scope, class_id)
     exam_id = _exam_id(conn, exam_pid)
-    reference_id = _exam_id(conn, reference_exam_pid)
+    reference_id = visible_exam(reference_exam_pid, conn, user, scope)["id"]
 
     # 两场考试在同一个查询快照内计算；满分不同时，按等权得分率排序。
     rows = conn.execute(

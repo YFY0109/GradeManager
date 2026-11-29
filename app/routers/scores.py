@@ -6,7 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException
 
 from ..audit import audit_score_change
-from ..auth import current_user
+from ..exam_access import visible_exam
 from ..db import get_db
 from ..permissions import (
     assert_class_allowed,
@@ -19,7 +19,7 @@ from ..schemas import ScoreBatch
 router = APIRouter(
     prefix="/api",
     tags=["scores"],
-    dependencies=[Depends(current_user)],
+    dependencies=[Depends(visible_exam)],
     responses={
         400: {"description": "请求参数或业务校验错误"},
         401: {"description": "未登录或 token 无效"},

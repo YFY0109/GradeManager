@@ -158,7 +158,7 @@ const props = defineProps<{
   searching: boolean
 }>()
 
-const reference = shallowRef<{ subjects: ExamSubject[]; students: Map<string, Student> } | null>(null)
+const reference = shallowRef<{ subjects: ExamSubject[]; complete: boolean; students: Map<string, Student> } | null>(null)
 const rankResults = shallowRef<RankResults | null>(null)
 const loadingReference = ref(false)
 const loadingRanks = ref(false)
@@ -176,6 +176,7 @@ const options = computed(() => comparisonOptions(
   reference.value?.subjects ?? [],
   props.visibleSubjects,
   props.canViewTotal,
+  reference.value?.complete ?? false,
 ))
 const item = computed(() => options.value.items.find((option) => option.id === itemId.value))
 const rankItem = computed(() => props.rankFields.length ? item.value?.rankItem : undefined)
@@ -200,8 +201,9 @@ const allRows = computed(() => {
 
   const equalWeight = !metric.comparePoints && metric.currentSubjects.length > 1
   const rows = props.rows.map((student) => {
-    const current = comparisonScore(student, metric.currentSubjects, equalWeight)
-    const referenceScore = comparisonScore(other.students.get(student.public_id), metric.referenceSubjects, equalWeight)
+    const examTotal = metric.rankItem === TOTAL_RANK_ITEM
+    const current = comparisonScore(student, metric.currentSubjects, equalWeight, examTotal)
+    const referenceScore = comparisonScore(other.students.get(student.public_id), metric.referenceSubjects, equalWeight, examTotal)
     const ranks: Partial<Record<RankKey, RankComparison>> = {}
     if (metric.rankItem) {
       const previousRanks = rankResults.value?.reference.get(student.public_id)
@@ -350,6 +352,7 @@ watch(
       if (signal.aborted) return
       reference.value = {
         subjects: detail.subjects,
+        complete: detail.subjects_complete ?? true,
         students: new Map(students.map((student) => [student.public_id, student])),
       }
     } catch {

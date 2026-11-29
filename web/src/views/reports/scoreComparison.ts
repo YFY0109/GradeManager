@@ -46,6 +46,7 @@ export function comparisonOptions(
   referenceSubjects: ExamSubject[],
   visibleSubjects: ExamSubject[],
   canViewTotal: boolean,
+  referenceComplete = true,
 ) {
   const referenceById = new Map(referenceSubjects.map((subject) => [subject.public_id, subject]))
   const common: SubjectPair[] = []
@@ -54,7 +55,7 @@ export function comparisonOptions(
     if (reference) common.push({ current, reference })
   }
 
-  const sameSubjects = common.length > 0 &&
+  const sameSubjects = referenceComplete && common.length > 0 &&
     common.length === currentSubjects.length && common.length === referenceSubjects.length
   const visibleIds = new Set(visibleSubjects.map((subject) => subject.public_id))
   const visibleCommon = common.filter(({ current }) => visibleIds.has(current.public_id))
@@ -78,6 +79,7 @@ export function comparisonScore(
   student: Student | undefined,
   subjects: ExamSubject[],
   equalWeight: boolean,
+  examTotal = false,
 ) {
   const marks = subjects.map((subject) => {
     const value = student?.scores[subject.name]
@@ -86,7 +88,9 @@ export function comparisonScore(
   const fullScore = marks.every(({ fullScore }) => Number.isFinite(fullScore) && fullScore > 0)
     ? marks.reduce((sum, mark) => sum + mark.fullScore, 0)
     : null
-  const total = marks.reduce((sum, mark) => sum + mark.score, 0)
+  const total = examTotal && student?.total_score !== undefined
+    ? Number(student.total_score ?? NaN)
+    : marks.reduce((sum, mark) => sum + mark.score, 0)
   const score = marks.length > 0 && Number.isFinite(total) ? total : null
   let rate: number | null = null
   if (score != null && fullScore) {

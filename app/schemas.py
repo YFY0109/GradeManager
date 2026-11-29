@@ -90,6 +90,7 @@ class ExamUpdate(BaseModel):
 
     name: str | None = Field(default=None, max_length=100)
     exam_date: date | None = None
+    status: Literal["draft", "published"] = "draft"
 
     @field_validator("name")
     @classmethod

@@ -406,6 +406,7 @@ const FILTERED_RANK = 'filtered_rank'
 
 const rows = shallowRef<ScoreRow[]>([])
 const examSubjects = ref<ExamSubject[]>([])
+const subjectsComplete = ref(false)
 const visibleSubjects = ref<string[]>([])
 const comparePid = ref('')
 const loading = ref(false)
@@ -470,7 +471,7 @@ const filteredRankMap = computed(() => {
   })
   return ranks
 })
-const canViewTotalForExam = computed(() => canViewTotal(examSubjects.value))
+const canViewTotalForExam = computed(() => subjectsComplete.value && canViewTotal(examSubjects.value))
 const canExportFull = computed(() =>
   auth.can('export') && auth.can('can_report_grade') && auth.user?.scope.all_subjects,
 )
@@ -697,6 +698,7 @@ function canViewTotal(examSubjects: ExamSubject[]) {
 }
 
 function sumScores(student: Student, examSubjects: ExamSubject[]) {
+  if (student.total_score !== undefined) return student.total_score == null ? null : Number(student.total_score)
   const values = examSubjects.map((subject) => student.scores[subject.name])
   if (values.some((value) => value == null)) return null
   return values.reduce<number>((sum, value) => sum + Number(value), 0)
@@ -772,6 +774,7 @@ watch(
     loadError.value = ''
     rows.value = []
     examSubjects.value = []
+    subjectsComplete.value = false
     loading.value = !!examPid && classPid !== ''
     if (!loading.value) return
 
@@ -782,10 +785,11 @@ watch(
       ])
       if (signal.aborted) return
       examSubjects.value = detail.subjects
+      subjectsComplete.value = detail.subjects_complete ?? !!auth.user?.scope.all_subjects
       visibleSubjects.value = subjects.value.map((subject) => subject.public_id)
       const scoreRows: ScoreRow[] = students.map((student) => {
         const total = canViewTotalForExam.value ? sumScores(student, detail.subjects) : null
-        const hasScores = detail.subjects.some((subject) => student.scores[subject.name] != null)
+        const hasScores = student.has_score ?? detail.subjects.some((subject) => student.scores[subject.name] != null)
         return {
           ...student,
           total,

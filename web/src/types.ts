@@ -26,7 +26,7 @@ export interface Exam {
 }
 
 export type ExamOption = Pick<Exam, 'public_id' | 'name'>
-export type ExamInfo = Pick<Exam, 'public_id' | 'name' | 'exam_type' | 'exam_date'>
+export type ExamInfo = Pick<Exam, 'public_id' | 'name' | 'exam_type' | 'exam_date' | 'status'>
 
 export interface ExamCreateInput {
   name: string
@@ -38,6 +38,7 @@ export interface ExamCreateInput {
 export interface ExamUpdateInput {
   name?: string
   exam_date?: string | null
+  status?: 'draft' | 'published'
 }
 
 export interface ExamSubject {
@@ -48,6 +49,7 @@ export interface ExamSubject {
 
 export interface ExamDetail extends Exam {
   subjects: ExamSubject[]
+  subjects_complete?: boolean
 }
 
 export interface ClassItem {
@@ -76,6 +78,8 @@ export interface Student {
   name: string
   class: string
   scores: Record<string, number | null>
+  total_score?: number | null
+  has_score?: boolean | null
 }
 
 export interface RankRow {
