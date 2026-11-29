@@ -4,7 +4,8 @@
       <h2 class="page-title">个人设置</h2>
     </div>
 
-    <el-card class="block">
+    <el-alert v-if="auth.user?.must_change_password" title="请先修改临时密码，修改后重新登录。" type="warning" :closable="false" class="block" />
+    <el-card v-else class="block">
       <template #header>账号信息</template>
       <el-descriptions :column="1" border>
         <el-descriptions-item label="用户名">
@@ -126,6 +127,7 @@ async function changePassword() {
 }
 
 onMounted(async () => {
+  if (auth.user?.must_change_password) return
   const [classRes, subjectRes] = await Promise.all([
     metaApi.classes(),
     metaApi.subjects(),

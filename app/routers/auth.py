@@ -10,7 +10,7 @@ from ..auth import (
     COOKIE_NAME,
     JWT_EXPIRE_MINUTES,
     create_token,
-    current_user,
+    session_user,
     decode_token,
     hash_password,
     token_digest,
@@ -123,7 +123,7 @@ def logout(request: Request, response: Response, conn=Depends(get_db)):
 
 
 @router.get("/me")
-def me(user=Depends(current_user), conn=Depends(get_db)):
+def me(user=Depends(session_user), conn=Depends(get_db)):
     scope = load_scope(conn, user)
     if not scope["all_classes"]:
         rows = conn.execute(
@@ -146,10 +146,10 @@ def me(user=Depends(current_user), conn=Depends(get_db)):
 
 @router.post("/change-password")
 def change_password(
-    body: ChangePasswordIn, user=Depends(current_user), conn=Depends(get_db)
+    body: ChangePasswordIn, user=Depends(session_user), conn=Depends(get_db)
 ):
     row = conn.execute(
-        "SELECT password_hash FROM users WHERE id = %s", (user["id"],)
+        "SELECT password_hash FROM users WHERE id = %s FOR UPDATE", (user["id"],)
     ).fetchone()
     if not verify_password(row["password_hash"], body.old_password):
         raise HTTPException(status_code=400, detail="原密码错误")
@@ -176,4 +176,5 @@ def change_password(
         table_name="users",
         record_id=str(user["id"]),
     )
+    conn.commit()
     return {"ok": True, "message": "密码已修改，请重新登录"}

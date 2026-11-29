@@ -247,8 +247,8 @@ def create_user(
 
     row = conn.execute(
         """
-        INSERT INTO users (username, password_hash, display_name, role, permissions)
-        VALUES (%s, %s, %s, %s, %s::jsonb)
+        INSERT INTO users (username, password_hash, display_name, role, permissions, must_change_password)
+        VALUES (%s, %s, %s, %s, %s::jsonb, TRUE)
         RETURNING id
         """,
         (
@@ -332,9 +332,11 @@ def update_user(
         updates.append("permissions = %s::jsonb")
         params.append(json.dumps(permissions, ensure_ascii=False))
         token_bump = True
-    if body.must_change_password is not None:
-        updates.append("must_change_password = %s")
-        params.append(body.must_change_password)
+    if body.must_change_password is False:
+        raise HTTPException(400, "只有用户完成改密才能解除临时密码状态")
+    if body.must_change_password or body.password is not None:
+        updates.append("must_change_password = TRUE")
+        token_bump = True
     if body.password is not None:
         updates.append("password_hash = %s")
         params.append(hash_password(body.password))

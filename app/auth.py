@@ -82,7 +82,7 @@ def decode_token(token: str) -> dict:
     return jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALG], options={"require": ["uid", "ver", "exp"]})
 
 
-def current_user(
+def session_user(
     request: Request,
     cred: HTTPAuthorizationCredentials | None = Depends(_bearer),
     conn=Depends(get_db),
@@ -148,6 +148,12 @@ def current_user(
         "permissions": row["permissions"] or {},
         "must_change_password": row["must_change_password"],
     }
+
+
+def current_user(user: dict = Depends(session_user)) -> dict:
+    if user["must_change_password"]:
+        raise HTTPException(403, "请先修改临时密码")
+    return user
 
 
 def admin_user(user: dict = Depends(current_user)) -> dict:

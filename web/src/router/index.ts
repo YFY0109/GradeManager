@@ -90,6 +90,9 @@ router.beforeEach(async (to) => {
       return { path: '/login', query: { redirect: to.fullPath } }
     }
   }
+  if (auth.user?.must_change_password && to.name !== 'profile') {
+    return { name: 'profile', replace: true }
+  }
   const capability = to.meta.capability as string | undefined
   if (capability && !auth.can(capability)) {
     ElMessage.warning('无权限访问该页面')

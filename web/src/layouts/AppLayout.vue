@@ -6,6 +6,7 @@
         <span v-else>GM</span>
       </div>
       <el-menu
+        v-if="!auth.user?.must_change_password"
         :default-active="route.path"
         :collapse="collapsed"
         router
