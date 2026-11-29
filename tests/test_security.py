@@ -312,6 +312,24 @@ class PostgresSecurity(unittest.TestCase):
         self.assertEqual(self.conn.execute("SELECT * FROM audit_logs_archive ORDER BY id").fetchall(), old_rows)
         self.assertEqual(self.conn.execute("SELECT new_value FROM audit_logs").fetchone()["new_value"], {"kind": "stats"})
 
+    def test_audit_list_requires_permission_and_paginates(self):
+        self.conn.execute("""
+            INSERT INTO audit_logs(actor, action, table_name, new_value) VALUES
+                ('fixture', 'export.download', 'exports', '{"kind":"full"}'),
+                ('fixture', 'export.download', 'exports', '{"kind":"stats"}'),
+                ('other', 'export.download', 'exports', '{"kind":"full"}');
+        """)
+        self.conn.commit()
+        self.as_user("reader")
+        self.assertEqual(self.client.get("/api/audit-logs").status_code, 403)
+        self.as_user("root-fixture")
+        response = self.client.get("/api/audit-logs", params={
+            "actor": "fixture", "action": "export.download", "limit": 1, "offset": 1,
+        })
+        response.raise_for_status()
+        self.assertEqual(response.json()["total"], 2)
+        self.assertEqual([row["new_value"] for row in response.json()["items"]], [{"kind": "full"}])
+
     def test_reset_hierarchy_and_forced_change(self):
         self.as_user("manager")
         for target in ("peer", "root-fixture", "manager"):

@@ -80,8 +80,8 @@ export const examApi = {
 }
 
 export const auditApi = {
-  list: (params: Record<string, unknown>) =>
-    http.get<{ total: number; items: AuditLog[] }>('/audit-logs', { params }),
+  list: (params: Record<string, unknown>, signal?: AbortSignal) =>
+    http.get<{ total: number; items: AuditLog[] }>('/audit-logs', { params, signal }),
 }
 
 export const overviewApi = {

@@ -36,6 +36,10 @@
           <el-icon><Setting /></el-icon>
           <template #title>配置管理</template>
         </el-menu-item>
+        <el-menu-item v-if="auth.can('view_audit')" index="/audit-logs">
+          <el-icon><Document /></el-icon>
+          <template #title>审计日志</template>
+        </el-menu-item>
         <el-menu-item index="/profile">
           <el-icon><User /></el-icon>
           <template #title>个人设置</template>

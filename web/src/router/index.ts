@@ -56,6 +56,12 @@ const router = createRouter({
           meta: { capability: 'manage_config' },
         },
         {
+          path: 'audit-logs',
+          name: 'audit-logs',
+          component: () => import('../views/AuditLogView.vue'),
+          meta: { capability: 'view_audit' },
+        },
+        {
           path: 'profile',
           name: 'profile',
           component: () => import('../views/ProfileView.vue'),
