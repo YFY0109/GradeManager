@@ -20,7 +20,6 @@
             size="large"
             show-password
             autocomplete="current-password"
-            @keyup.enter="submit"
           />
         </el-form-item>
         <el-button
@@ -34,7 +33,7 @@
         </el-button>
       </el-form>
 
-      <p class="muted tip">连续 5 次密码错误将锁定 15 分钟</p>
+      <p class="muted tip">登录请求过于频繁时，请稍后再试。</p>
     </el-card>
   </div>
 </template>
@@ -53,6 +52,7 @@ const username = ref('')
 const password = ref('')
 
 async function submit() {
+  if (auth.loading) return
   if (!username.value || !password.value) {
     ElMessage.warning('请输入用户名和密码')
     return

@@ -1,10 +1,13 @@
 """认证：密码哈希 + JWT + 会话校验。"""
 
 import datetime as dt
+import secrets
+from contextlib import contextmanager
+from threading import BoundedSemaphore
 
 import jwt
 from argon2 import PasswordHasher
-from argon2.exceptions import VerifyMismatchError
+from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from fastapi import Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
@@ -15,20 +18,40 @@ _ph = PasswordHasher()
 _bearer = HTTPBearer(auto_error=False)
 
 COOKIE_NAME = "gm_token"
-MAX_LOGIN_FAILURES = 5
-LOCK_MINUTES = 15
 MIN_PASSWORD_LENGTH = 8
+_dummy_hash = _ph.hash(secrets.token_urlsafe(32))
+_hash_slots = BoundedSemaphore(2)
+
+
+@contextmanager
+def _password_work():
+    if not _hash_slots.acquire(blocking=False):
+        raise HTTPException(429, "认证服务繁忙，请稍后重试", headers={"Retry-After": "2"})
+    try:
+        yield
+    finally:
+        _hash_slots.release()
 
 
 def hash_password(password: str) -> str:
-    return _ph.hash(password)
+    with _password_work():
+        return _ph.hash(password)
 
 
-def verify_password(password_hash: str, password: str) -> bool:
-    try:
-        return _ph.verify(password_hash, password)
-    except VerifyMismatchError:
-        return False
+def verify_password(password_hash: str | None, password: str) -> bool:
+    with _password_work():
+        try:
+            valid = _ph.verify(password_hash or _dummy_hash, password)
+            return bool(password_hash) and valid
+        except VerifyMismatchError:
+            return False
+        except (InvalidHashError, VerificationError):
+            # 损坏的存量哈希也消耗一次正常校验的工作量。
+            try:
+                _ph.verify(_dummy_hash, password)
+            except VerificationError:
+                pass
+            return False
 
 
 def validate_password(password: str) -> None:

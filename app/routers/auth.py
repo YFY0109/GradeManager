@@ -1,4 +1,4 @@
-"""认证路由：登录（失败锁定）、当前用户、修改密码、登出。"""
+"""认证路由：登录、当前用户、修改密码、登出。"""
 
 import datetime as dt
 
@@ -8,8 +8,6 @@ from ..audit import write_audit
 from ..auth import (
     COOKIE_NAME,
     JWT_EXPIRE_MINUTES,
-    LOCK_MINUTES,
-    MAX_LOGIN_FAILURES,
     create_token,
     current_user,
     hash_password,
@@ -21,6 +19,7 @@ from ..permissions import capabilities_for, load_scope
 from ..schemas import ChangePasswordIn, LoginIn
 from ..config import DEVELOPMENT
 from ..request_security import client_ip, is_https
+from ..login_limits import failure_audits
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -34,50 +33,35 @@ def login(
     row = conn.execute(
         """
         SELECT id, username, password_hash, role, status, token_version,
-               failed_attempts, locked_until, must_change_password
+               must_change_password
         FROM users WHERE username = %s
         """,
         (body.username,),
     ).fetchone()
 
-    def fail(reason: str):
-        write_audit(
-            conn,
-            actor=body.username,
-            action="auth.login.failed",
-            table_name="users",
-            record_id=body.username,
-            new_value={"reason": reason, "ip": ip},
-        )
-        # 登录失败需要立即提交：失败计数/锁定与审计不能因 401 回滚
-        conn.commit()
+    password_hash = row["password_hash"] if row and row["status"] == "active" else None
+    if not verify_password(password_hash, body.password):
+        if failure_audits.admit(ip):
+            write_audit(conn, actor=body.username, action="auth.login.failed", table_name="users",
+                        record_id=None, new_value={"ip": ip, "sampled": True})
+            conn.execute("""
+                DELETE FROM audit_logs WHERE id IN (
+                    SELECT id FROM audit_logs WHERE action = 'auth.login.failed'
+                      AND new_value @> '{"sampled":true}'::jsonb
+                      AND created_at < now() - interval '30 days'
+                    ORDER BY created_at LIMIT 32
+                )
+            """)
+            conn.commit()
         raise HTTPException(status_code=401, detail="用户名或密码错误")
 
-    if row is None:
-        fail("unknown_user")
-    if row["status"] != "active":
-        fail("disabled")
-    if row["locked_until"] and row["locked_until"] > now:
-        fail("locked")
-
-    if not verify_password(row["password_hash"], body.password):
-        failed = row["failed_attempts"] + 1
-        locked_until = (
-            now + dt.timedelta(minutes=LOCK_MINUTES)
-            if failed >= MAX_LOGIN_FAILURES
-            else None
-        )
-        conn.execute(
-            "UPDATE users SET failed_attempts = %s, locked_until = %s WHERE id = %s",
-            (failed, locked_until, row["id"]),
-        )
-        fail("bad_password")
-
-    conn.execute(
+    updated = conn.execute(
         "UPDATE users SET failed_attempts = 0, locked_until = NULL, last_login_at = %s "
-        "WHERE id = %s",
-        (now, row["id"]),
+        "WHERE id = %s AND token_version = %s AND status = 'active'",
+        (now, row["id"], row["token_version"]),
     )
+    if updated.rowcount != 1:
+        raise HTTPException(401, "账号已变更，请重新登录")
     write_audit(
         conn,
         actor=row["username"],

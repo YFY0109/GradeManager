@@ -8,19 +8,19 @@ from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, field_validator
 
 
 class LoginIn(BaseModel):
-    username: str
-    password: str
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=1024)
 
 
 class ChangePasswordIn(BaseModel):
-    old_password: str
-    new_password: str
+    old_password: str = Field(min_length=1, max_length=1024)
+    new_password: str = Field(min_length=8, max_length=1024)
 
 
 class UserCreate(BaseModel):
     username: str = Field(min_length=2, max_length=64, pattern=r"^[A-Za-z0-9_.-]+$")
-    password: str
-    display_name: str | None = None
+    password: str = Field(max_length=1024)
+    display_name: str | None = Field(default=None, max_length=100)
     role_codes: list[str] = Field(default_factory=list)
     class_public_ids: list[UUID] = Field(default_factory=list)
     subject_public_ids: list[UUID] = Field(default_factory=list)
@@ -35,10 +35,10 @@ class UserCreate(BaseModel):
 
 
 class UserUpdate(BaseModel):
-    display_name: str | None = None
+    display_name: str | None = Field(default=None, max_length=100)
     role_codes: list[str] | None = None
     status: Literal["active", "disabled"] | None = None
-    password: str | None = None
+    password: str | None = Field(default=None, max_length=1024)
     class_public_ids: list[UUID] | None = None
     subject_public_ids: list[UUID] | None = None
     permissions: dict[str, bool] | None = None
@@ -76,7 +76,8 @@ class SubjectUpdate(BaseModel):
 
 
 class ExamCreate(BaseModel):
-    name: str
+    model_config = ConfigDict(str_strip_whitespace=True)
+    name: str = Field(min_length=1, max_length=100)
     exam_type: Literal["weekly", "monthly", "midterm", "final"] = "monthly"
     exam_date: date | None = None
     # 仅 weekly（周考/大练考，单科）需要
@@ -86,7 +87,7 @@ class ExamCreate(BaseModel):
 class ExamUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    name: str | None = None
+    name: str | None = Field(default=None, max_length=100)
     exam_date: date | None = None
 
     @field_validator("name")

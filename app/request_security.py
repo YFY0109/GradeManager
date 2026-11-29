@@ -8,6 +8,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from .config import DEVELOPMENT, TRUSTED_PROXIES
+from .login_limits import login_attempts
 
 MAX_BODY_BYTES = 1024 * 1024
 CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'"
@@ -98,6 +99,11 @@ class RequestSecurity:
                 target = _origin(f"{scheme}://{request.headers.get('host', '')}")
                 if target is None or _origin(source or "") != target:
                     return await reject(403, "请求来源与站点不一致")
+
+        if path in ("/api/auth/login", "/api/auth/token") and request.method == "POST":
+            if not login_attempts.admit(client_ip(request)):
+                response = JSONResponse({"detail": "登录请求过多，请稍后重试"}, 429, headers={"Retry-After": "60"})
+                return await response(scope, receive, send_headers)
 
         length = request.headers.get("content-length")
         if length is not None:
