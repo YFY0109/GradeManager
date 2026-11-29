@@ -2,6 +2,7 @@
 
 import datetime as dt
 import hashlib
+import hmac
 import secrets
 from contextlib import contextmanager
 from threading import BoundedSemaphore
@@ -14,6 +15,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from .config import JWT_ALG, JWT_EXPIRE_MINUTES, JWT_SECRET
 from .db import get_db
+from .login_limits import reauth_backoff
 
 _ph = PasswordHasher()
 _bearer = HTTPBearer(auto_error=False)
@@ -58,6 +60,19 @@ def verify_password(password_hash: str | None, password: str, *, wait: float = 0
             except VerificationError:
                 pass
             return False
+
+
+def verify_current_password(user_id: int, password_hash: str, password: str) -> bool:
+    key = hmac.digest(JWT_SECRET.encode(), f"reauth:{user_id}".encode(), "sha256")
+    if not reauth_backoff.begin(key):
+        raise HTTPException(429, "密码验证过于频繁，请稍后重试",
+                            headers={"Retry-After": str(reauth_backoff.retry_after(key))})
+    failed = None
+    try:
+        failed = not verify_password(password_hash, password)
+        return not failed
+    finally:
+        reauth_backoff.finish(key, failed=failed)
 
 
 def validate_password(password: str) -> None:

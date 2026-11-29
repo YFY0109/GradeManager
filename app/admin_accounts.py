@@ -4,7 +4,7 @@ import logging
 
 from fastapi import HTTPException
 
-from .auth import effective_roles, verify_password
+from .auth import effective_roles, verify_current_password
 from .permissions import capabilities_for
 
 security_log = logging.getLogger("grademanager.admin")
@@ -54,6 +54,6 @@ def require_active_administrator(conn):
 
 
 def verify_operator(actor: dict, password: str | None, action: str, target: int | str | None = None):
-    if not password or not verify_password(actor["password_hash"], password):
+    if not password or not verify_current_password(actor["id"], actor["password_hash"], password):
         security_log.warning("%s denied actor_id=%s target=%s", action, actor["id"], target)
         raise HTTPException(403, "此操作需要验证操作者本人的密码")

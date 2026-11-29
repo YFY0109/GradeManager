@@ -2,6 +2,7 @@
 
 from collections import OrderedDict
 from dataclasses import dataclass
+from math import ceil
 from threading import Lock
 from time import monotonic
 
@@ -57,6 +58,11 @@ class AccountBackoff:
             self.in_progress.add(key)
             return True
 
+    def retry_after(self, key: bytes) -> int:
+        with self.lock:
+            previous = self.failures.get(key)
+            return max(1, ceil(previous.retry_at - monotonic())) if previous else 1
+
     def finish(self, key: bytes, *, failed: bool | None) -> None:
         with self.lock:
             self.in_progress.remove(key)
@@ -80,3 +86,4 @@ class AccountBackoff:
 
 login_attempts = SourceBudget(seconds=60, per_source=600, max_sources=4096)
 account_backoff = AccountBackoff()
+reauth_backoff = AccountBackoff()

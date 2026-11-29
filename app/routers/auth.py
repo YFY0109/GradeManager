@@ -17,6 +17,7 @@ from ..auth import (
     session_user,
     token_digest,
     validate_password,
+    verify_current_password,
     verify_password,
 )
 from ..config import DEVELOPMENT, JWT_SECRET
@@ -174,9 +175,11 @@ def change_password(
     body: ChangePasswordIn, user=Depends(session_user), conn=Depends(get_db)
 ):
     row = conn.execute(
-        "SELECT password_hash FROM users WHERE id = %s FOR UPDATE", (user["id"],)
+        "SELECT password_hash FROM users WHERE id = %s AND status = 'active' FOR UPDATE", (user["id"],)
     ).fetchone()
-    if not verify_password(row["password_hash"], body.old_password):
+    if row is None:
+        raise HTTPException(401, "账号不存在或已被禁用")
+    if not verify_current_password(user["id"], row["password_hash"], body.old_password):
         raise HTTPException(status_code=400, detail="原密码错误")
     try:
         validate_password(body.new_password)

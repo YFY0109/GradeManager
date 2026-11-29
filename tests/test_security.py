@@ -247,6 +247,7 @@ class PostgresSecurity(unittest.TestCase):
         self.addCleanup(self.client.close)
         self.enterContext(patch("app.request_security.login_attempts", SourceBudget(60, 600, 4096)))
         self.enterContext(patch("app.routers.auth.account_backoff", AccountBackoff()))
+        self.enterContext(patch("app.auth.reauth_backoff", AccountBackoff()))
 
     def ids(self, table):
         return [str(row["public_id"]) for row in self.conn.execute(f"SELECT public_id FROM {table} ORDER BY id")]
@@ -439,6 +440,25 @@ class PostgresSecurity(unittest.TestCase):
             self.client.post("/api/roles", json=role).raise_for_status()
         self.assertIn("role.create", alerts.output[0])
         self.assertEqual(self.conn.execute("SELECT action FROM audit_logs").fetchone()["action"], "role.create")
+
+    def test_operator_and_personal_reverification_share_account_backoff(self):
+        self.as_user("root-fixture")
+        target = f"/api/users/{self.users['reader']['public_id']}"
+        with patch("app.login_limits.monotonic", return_value=100) as clock:
+            wrong = self.client.patch(target, json={"password": "temporary secret", "confirm_password": "wrong"})
+            self.assertEqual(wrong.status_code, 403)
+            wrong = self.client.patch("/api/roles/admin", json={"permissions": {"manage_users": True}, "confirm_password": "wrong"})
+            self.assertEqual(wrong.status_code, 403)
+            wrong = self.client.post("/api/auth/change-password", json={"old_password": "wrong", "new_password": "new example password"})
+            self.assertEqual(wrong.status_code, 400)
+            reset = {"password": "temporary secret", "confirm_password": PASSWORD}
+            with patch("app.auth.verify_password") as verify:
+                blocked = self.client.patch(target, json=reset)
+                self.assertEqual(blocked.status_code, 429)
+                self.assertEqual(blocked.headers["retry-after"], "1")
+                verify.assert_not_called()
+            clock.return_value = 101
+            self.client.patch(target, json=reset).raise_for_status()
 
     def test_administrator_handover_requires_reverification_and_keeps_last_admin(self):
         self.as_user("root-fixture")
