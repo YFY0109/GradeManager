@@ -33,6 +33,7 @@ from app.login_limits import AccountBackoff, SourceBudget
 from app.main import app
 from app.schemas import ExamCreate, ExamUpdate, LoginIn, ScoreBatch, ScoreItem, UserUpdate
 from scripts.init_admin import initialize_admin
+from scripts.publish_exams import publish_exams
 
 PASSWORD = "sample password for fixtures"
 ROOT = Path(__file__).resolve().parents[1]
@@ -190,7 +191,7 @@ class PostgresSecurity(unittest.TestCase):
               (1,2,1,100), (1,2,2,NULL), (2,1,1,NULL), (3,2,2,100);
         """)
         self.users = {}
-        for username, role in (("root-fixture", "admin"), ("reader", "viewer"), ("writer", "teacher"), ("scoped", None), ("manager", None), ("peer", None)):
+        for username, role in (("root-fixture", "admin"), ("reader", "viewer"), ("head", "head_teacher"), ("writer", "teacher"), ("scoped", None), ("manager", None), ("peer", None)):
             self.users[username] = self.conn.execute(
                 "INSERT INTO users(username, role, password_hash) VALUES (%s,%s,%s) RETURNING id, public_id",
                 (username, role, self.password_hash),
@@ -365,6 +366,29 @@ class PostgresSecurity(unittest.TestCase):
         self.client.patch(f"/api/exams/{self.exams[1]}", json={"status":"published"}).raise_for_status()
         self.as_user("scoped")
         self.assertEqual(self.client.get(f"/api/exams/{self.exams[1]}").status_code, 200)
+
+    def test_bulk_publication_is_explicit_and_respects_read_only_visibility(self):
+        untouched = self.conn.execute("INSERT INTO exams (name, exam_type) VALUES ('仍在录入', 'midterm') RETURNING public_id").fetchone()["public_id"]
+        self.conn.execute("UPDATE users SET permissions = '{\"enter_scores\":false}' WHERE username = 'head'")
+        self.conn.commit()
+        selected = UUID(self.exams[1])
+        preview = publish_exams(self.conn, [], apply=False, actor="fixture")
+        self.assertEqual([(row["public_id"], row["status"]) for row in preview], [(selected, "draft"), (untouched, "draft")])
+        with self.assertRaises(ValueError):
+            publish_exams(self.conn, [selected, UUID(int=0)], apply=True, actor="fixture")
+        for user in ("head", "reader"):
+            self.as_user(user)
+            self.assertNotIn(self.exams[1], [row["public_id"] for row in self.client.get("/api/exams").json()])
+        self.assertTrue(publish_exams(self.conn, [selected], apply=True, actor="fixture")[0]["changed"])
+        self.assertNotIn("changed", publish_exams(self.conn, [selected], apply=True, actor="fixture")[0])
+        self.assertEqual(publish_exams(self.conn, [], apply=False, actor="fixture")[0]["public_id"], untouched)
+        self.assertEqual(self.conn.execute("SELECT count(*) AS n FROM audit_logs WHERE action='exam.update'").fetchone()["n"], 1)
+        self.conn.commit()
+        for user in ("head", "reader"):
+            self.as_user(user)
+            self.assertIn(self.exams[1], [row["public_id"] for row in self.client.get("/api/exams").json()])
+            self.assertEqual(self.client.get(f"/api/exams/{selected}/overview", params={"class_pid": self.classes[0]}).status_code, 200)
+            self.assertEqual(self.client.get(f"/api/exams/{selected}/overview", params={"class_pid": self.classes[1]}).status_code, 403)
 
     def test_scoped_aggregates(self):
         self.as_user("scoped")
