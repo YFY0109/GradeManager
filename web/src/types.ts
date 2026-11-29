@@ -35,6 +35,11 @@ export interface ExamCreateInput {
   subject_public_id?: string
 }
 
+export interface ExamUpdateInput {
+  name?: string
+  exam_date?: string | null
+}
+
 export interface ExamSubject {
   public_id: string
   name: string

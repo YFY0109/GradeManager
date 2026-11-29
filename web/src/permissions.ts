@@ -39,7 +39,7 @@ export const CAP_GROUPS: CapGroup[] = [
     items: [
       { key: 'enter_scores', label: '录入成绩' },
       { key: 'export', label: '导出' },
-      { key: 'create_exam', label: '创建考试' },
+      { key: 'create_exam', label: '管理考试' },
       { key: 'view_audit', label: '查看审计' },
     ],
   },

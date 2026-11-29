@@ -1,23 +1,23 @@
 <template>
   <el-dialog
     v-model="visible"
-    title="新增考试"
+    :title="exam ? '编辑考试信息' : '新增考试'"
     width="min(480px, 92vw)"
     :close-on-click-modal="false"
-    :close-on-press-escape="!creating"
-    :show-close="!creating"
+    :close-on-press-escape="!saving"
+    :show-close="!saving"
     @open="resetForm"
   >
     <el-form
-      id="exam-create-form"
+      id="exam-form"
       label-width="96px"
-      :disabled="creating"
+      :disabled="saving"
       @submit.prevent="submit"
     >
       <el-form-item label="考试名称" required>
         <el-input v-model="form.name" placeholder="请输入考试名称" />
       </el-form-item>
-      <el-form-item label="考试类型" required>
+      <el-form-item v-if="!exam" label="考试类型" required>
         <el-select v-model="form.exam_type" @change="changeType">
           <el-option
             v-for="type in examTypes"
@@ -27,7 +27,10 @@
           />
         </el-select>
       </el-form-item>
-      <el-form-item v-if="form.exam_type === 'weekly'" label="考试科目" required>
+      <el-form-item v-else label="考试类型">
+        {{ examTypeLabel(exam.exam_type) }}
+      </el-form-item>
+      <el-form-item v-if="!exam && form.exam_type === 'weekly'" label="考试科目" required>
         <el-select
           v-model="form.subject_public_id"
           :loading="loadingSubjects"
@@ -46,14 +49,15 @@
           v-model="form.exam_date"
           type="date"
           value-format="YYYY-MM-DD"
+          clearable
           placeholder="选填"
         />
       </el-form-item>
     </el-form>
     <template #footer>
-      <el-button :disabled="creating" @click="visible = false">取消</el-button>
-      <el-button type="primary" native-type="submit" form="exam-create-form" :loading="creating">
-        创建
+      <el-button :disabled="saving" @click="visible = false">取消</el-button>
+      <el-button type="primary" native-type="submit" form="exam-form" :loading="saving">
+        {{ exam ? '保存' : '创建' }}
       </el-button>
     </template>
   </el-dialog>
@@ -63,13 +67,14 @@
 import { reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { examApi, metaApi } from '../api'
-import { examTypes } from '../examTypes'
+import { examTypeLabel, examTypes } from '../examTypes'
 import type { ExamCreateInput, ExamInfo, Subject } from '../types'
 
 const visible = defineModel<boolean>({ required: true })
-const emit = defineEmits<{ created: [exam: ExamInfo] }>()
+const props = defineProps<{ exam: ExamInfo | null }>()
+const emit = defineEmits<{ created: [exam: ExamInfo]; updated: [exam: ExamInfo] }>()
 
-const creating = ref(false)
+const saving = ref(false)
 const loadingSubjects = ref(false)
 const subjects = ref<Subject[]>([])
 const form = reactive<Required<ExamCreateInput>>({
@@ -80,9 +85,9 @@ const form = reactive<Required<ExamCreateInput>>({
 })
 
 function resetForm() {
-  form.name = ''
+  form.name = props.exam?.name ?? ''
   form.exam_type = 'monthly'
-  form.exam_date = ''
+  form.exam_date = props.exam?.exam_date ?? ''
   form.subject_public_id = ''
 }
 
@@ -103,33 +108,44 @@ async function changeType() {
 }
 
 async function submit() {
-  if (creating.value) return
+  if (saving.value) return
 
+  const exam = props.exam
   const name = form.name.trim()
   if (!name) {
     ElMessage.warning('请输入考试名称')
     return
   }
-  if (form.exam_type === 'weekly' && !form.subject_public_id) {
+  if (!exam && form.exam_type === 'weekly' && !form.subject_public_id) {
     ElMessage.warning('请选择周考科目')
     return
   }
 
-  creating.value = true
+  const examDate = form.exam_date || null
+  saving.value = true
   try {
-    const { data } = await examApi.create({
-      name,
-      exam_type: form.exam_type,
-      exam_date: form.exam_date || undefined,
-      subject_public_id: form.exam_type === 'weekly' ? form.subject_public_id : undefined,
-    })
-    ElMessage.success('考试已创建')
+    if (exam) {
+      const { data } = await examApi.update(exam.public_id, {
+        name: form.name === exam.name ? undefined : name,
+        exam_date: examDate === exam.exam_date ? undefined : examDate,
+      })
+      ElMessage.success('考试信息已保存')
+      emit('updated', data)
+    } else {
+      const { data } = await examApi.create({
+        name,
+        exam_type: form.exam_type,
+        exam_date: examDate ?? undefined,
+        subject_public_id: form.exam_type === 'weekly' ? form.subject_public_id : undefined,
+      })
+      ElMessage.success('考试已创建')
+      emit('created', { ...data, exam_type: form.exam_type, exam_date: examDate })
+    }
     visible.value = false
-    emit('created', { ...data, exam_type: form.exam_type, exam_date: form.exam_date || null })
   } catch {
     // API 客户端已提示错误，保留表单以便修改后重试。
   } finally {
-    creating.value = false
+    saving.value = false
   }
 }
 </script>

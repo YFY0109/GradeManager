@@ -46,6 +46,7 @@ GET  /api/auth/me
 | GET | /api/subjects | 科目列表（public_id） |
 | GET | /api/exams | 考试列表（public_id / exam_type） |
 | POST | /api/exams | 创建考试 `{name, exam_type, exam_date?, subject_public_id?}` |
+| PATCH | /api/exams/{exam_pid} | 更新考试名称或日期；`exam_date: null` 清除日期，需管理考试权限 |
 | GET | /api/exams/{exam_pid} | 考试详情 |
 | GET | /api/exams/{exam_pid}/students?class_public_id= | 学生名单 + 成绩 |
 | POST | /api/exams/{exam_pid}/scores | 批量保存 `{items:[{student_public_id, subject_public_id, score|null}]}` |

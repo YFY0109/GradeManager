@@ -25,7 +25,7 @@
           保存{{ dirtyCount ? `（${dirtyCount} 项）` : '' }}
         </el-button>
       </div>
-      <el-button v-else-if="canCreate" type="primary" :disabled="loadingExams" @click="createDialogVisible = true">
+      <el-button v-else-if="canManageExams" type="primary" :disabled="loadingExams" @click="openExamForm(null)">
         新增考试
       </el-button>
     </div>
@@ -39,6 +39,7 @@
           </div>
           <p class="muted exam-date">{{ exam.exam_date || '未设置日期' }}</p>
           <div class="header-actions">
+            <el-button v-if="canManageExams" size="small" @click="openExamForm(exam)">编辑信息</el-button>
             <el-button v-if="canEnter" size="small" type="primary" @click="openExam(exam.public_id)">
               录入成绩
             </el-button>
@@ -102,7 +103,13 @@
       </el-table>
     </template>
 
-    <ExamCreateDialog v-if="canCreate" v-model="createDialogVisible" @created="selectCreatedExam" />
+    <ExamFormDialog
+      v-if="canManageExams"
+      v-model="examDialogVisible"
+      :exam="editingExam"
+      @created="selectCreatedExam"
+      @updated="updateExamInfo"
+    />
   </div>
 </template>
 
@@ -111,7 +118,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { examApi, metaApi } from '../api'
-import ExamCreateDialog from '../components/ExamCreateDialog.vue'
+import ExamFormDialog from '../components/ExamFormDialog.vue'
 import { examTypeLabel } from '../examTypes'
 import { useAuthStore } from '../stores/auth'
 import type { ClassItem, ExamDetail, ExamInfo, ExamSubject, Student } from '../types'
@@ -120,7 +127,7 @@ const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 const canEnter = computed(() => auth.can('enter_scores'))
-const canCreate = computed(() => auth.can('create_exam'))
+const canManageExams = computed(() => auth.can('create_exam'))
 
 const exams = ref<ExamInfo[]>([])
 const classes = ref<ClassItem[]>([])
@@ -135,7 +142,8 @@ const listFailed = ref(false)
 const loading = ref(false)
 const saving = ref(false)
 const busy = computed(() => loading.value || saving.value)
-const createDialogVisible = ref(false)
+const examDialogVisible = ref(false)
+const editingExam = ref<ExamInfo | null>(null)
 let scoreRequest: AbortController | null = null
 
 const subjects = computed(() => {
@@ -215,9 +223,18 @@ function returnToList() {
   return router.push({ name: 'scores' })
 }
 
+function openExamForm(exam: ExamInfo | null) {
+  editingExam.value = exam
+  examDialogVisible.value = true
+}
+
 function selectCreatedExam(exam: ExamInfo) {
   exams.value.unshift(exam)
   return openExam(exam.public_id)
+}
+
+function updateExamInfo(updated: ExamInfo) {
+  exams.value = exams.value.map((exam) => exam.public_id === updated.public_id ? updated : exam)
 }
 
 async function selectClass(pid: string) {

@@ -37,7 +37,7 @@ CAPABILITY_LABELS = {
     "manage_users": "用户管理",
     "manage_roles": "角色管理",
     "manage_config": "配置管理",
-    "create_exam": "创建考试",
+    "create_exam": "管理考试",
 }
 
 # 兼容旧数据/角色表缺失时的兜底默认

@@ -13,7 +13,7 @@ from ..permissions import (
     get_user_scope,
     require_capability,
 )
-from ..schemas import ExamCreate
+from ..schemas import ExamCreate, ExamUpdate
 
 COMMON_RESPONSES = {
     400: {"description": "请求参数或业务校验错误"},
@@ -74,6 +74,16 @@ def list_exams(conn=Depends(get_db)):
     ).fetchall()
 
 
+def _ensure_exam_name_available(conn, name: str, excluding_exam_id: int | None = None):
+    # 考试名称由应用校验，允许旧数据中的重复名称；同名的新增和改名串行检查。
+    conn.execute("SELECT pg_advisory_xact_lock(hashtext('exams:name'), hashtext(%s))", (name,))
+    if conn.execute(
+        "SELECT 1 FROM exams WHERE name = %s AND id IS DISTINCT FROM %s",
+        (name, excluding_exam_id),
+    ).fetchone():
+        raise HTTPException(status_code=400, detail="考试名称已存在")
+
+
 @router.post("/exams")
 def create_exam(
     body: ExamCreate,
@@ -81,8 +91,7 @@ def create_exam(
     user=Depends(require_capability("create_exam")),
 ):
     """创建考试：按类型自动配置科目（仅 admin）。"""
-    if conn.execute("SELECT 1 FROM exams WHERE name = %s", (body.name,)).fetchone():
-        raise HTTPException(status_code=400, detail="考试名称已存在")
+    _ensure_exam_name_available(conn, body.name)
 
     if body.exam_type == "weekly":
         if body.subject_public_id is None:
@@ -173,6 +182,42 @@ def exam_detail(exam_pid: UUID, conn=Depends(get_db)):
         (exam_pid,),
     ).fetchall()
     return exam
+
+
+@router.patch("/exams/{exam_pid}")
+def update_exam(
+    exam_pid: UUID,
+    body: ExamUpdate,
+    conn=Depends(get_db),
+    user=Depends(require_capability("create_exam")),
+):
+    """更新名称和日期，不改变考试的科目快照。"""
+    exam = conn.execute(
+        "SELECT id, name, exam_type, exam_date FROM exams WHERE public_id = %s FOR UPDATE",
+        (exam_pid,),
+    ).fetchone()
+    if exam is None:
+        raise HTTPException(status_code=404, detail="考试不存在")
+
+    previous = {"name": exam["name"], "exam_date": exam["exam_date"]}
+    updated = {**previous, **body.model_dump(exclude_unset=True)}
+    if updated != previous:
+        if updated["name"] != previous["name"]:
+            _ensure_exam_name_available(conn, updated["name"], exam["id"])
+        conn.execute(
+            "UPDATE exams SET name = %s, exam_date = %s WHERE id = %s",
+            (updated["name"], updated["exam_date"], exam["id"]),
+        )
+        write_audit(
+            conn,
+            actor=user["username"],
+            action="exam.update",
+            table_name="exams",
+            record_id=str(exam["id"]),
+            old_value=previous,
+            new_value=updated,
+        )
+    return {"public_id": exam_pid, "exam_type": exam["exam_type"], **updated}
 
 
 @router.get("/exams/{exam_pid}/students")

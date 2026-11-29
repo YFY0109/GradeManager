@@ -4,7 +4,7 @@ from datetime import date
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class LoginIn(BaseModel):
@@ -81,6 +81,20 @@ class ExamCreate(BaseModel):
     exam_date: date | None = None
     # 仅 weekly（周考/大练考，单科）需要
     subject_public_id: UUID | None = None
+
+
+class ExamUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = None
+    exam_date: date | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str | None) -> str:
+        if value is None or not value.strip():
+            raise ValueError("考试名称不能为空")
+        return value.strip()
 
 
 class ScoreItem(BaseModel):

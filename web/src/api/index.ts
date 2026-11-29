@@ -6,7 +6,9 @@ import type {
   Exam,
   ExamCreateInput,
   ExamDetail,
+  ExamInfo,
   ExamOption,
+  ExamUpdateInput,
   Overview,
   RankRow,
   RoleItem,
@@ -39,6 +41,8 @@ export const metaApi = {
 export const examApi = {
   list: () => http.get<Exam[]>('/exams'),
   create: (body: ExamCreateInput) => http.post<ExamOption>('/exams', body),
+  update: (examPid: string, body: ExamUpdateInput) =>
+    http.patch<ExamInfo>(`/exams/${examPid}`, body),
   detail: (examPid: string, signal?: AbortSignal) =>
     http.get<ExamDetail>(`/exams/${examPid}`, { signal }),
   students: (examPid: string, classPid?: string, signal?: AbortSignal) =>
