@@ -114,6 +114,14 @@ def session_user(
     if payload.get("ver") != row["token_version"]:
         raise HTTPException(status_code=401, detail="登录已失效，请重新登录")
 
+    return {
+        **effective_roles(conn, row),
+        "id": row["id"], "username": row["username"], "display_name": row["display_name"],
+        "permissions": row["permissions"] or {}, "must_change_password": row["must_change_password"],
+    }
+
+
+def effective_roles(conn, row: dict) -> dict:
     role_rows = conn.execute(
         """
         SELECT r.code, r.name, r.permissions
@@ -138,15 +146,10 @@ def session_user(
                 role_permissions[key] = True
 
     return {
-        "id": row["id"],
-        "username": row["username"],
         "role": role_codes[0] if role_codes else row["role"],
         "role_codes": role_codes,
         "roles": [{"code": r["code"], "name": r["name"]} for r in role_rows],
         "role_permissions": role_permissions,
-        "display_name": row["display_name"],
-        "permissions": row["permissions"] or {},
-        "must_change_password": row["must_change_password"],
     }
 
 
@@ -156,8 +159,12 @@ def current_user(user: dict = Depends(session_user)) -> dict:
     return user
 
 
+def is_admin(user: dict) -> bool:
+    return "admin" in (user.get("role_codes") or [user.get("role")])
+
+
 def admin_user(user: dict = Depends(current_user)) -> dict:
     """仅管理员可访问（保留兼容；新代码建议用 require_capability）。"""
-    if user.get("role") != "admin":
+    if not is_admin(user):
         raise HTTPException(status_code=403, detail="需要管理员权限")
     return user

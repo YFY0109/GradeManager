@@ -5,7 +5,7 @@ import json
 from fastapi import APIRouter, Depends, HTTPException
 
 from ..audit import write_audit
-from ..auth import current_user
+from ..auth import current_user, is_admin
 from ..db import get_db
 from ..permissions import (
     CAPABILITY_LABELS,
@@ -38,17 +38,13 @@ def _validate_permissions(permissions: dict[str, bool]) -> dict[str, bool]:
     return normalize_permissions(permissions)
 
 
-def _is_admin(user: dict) -> bool:
-    return "admin" in (user.get("role_codes") or []) or user.get("role") == "admin"
-
-
 def _grantable_caps(user: dict) -> set[str]:
     caps = capabilities_for(user)
     return {key for key in CAPABILITY_LABELS if caps.get(key)}
 
 
 def _assert_can_grant(actor: dict, permissions: dict[str, bool]) -> None:
-    if _is_admin(actor):
+    if is_admin(actor):
         return
     allowed = _grantable_caps(actor)
     extra = [key for key, value in permissions.items() if value and key not in allowed]
@@ -134,7 +130,7 @@ def update_role(
     ).fetchone()
     if target is None:
         raise HTTPException(status_code=404, detail="角色不存在")
-    if not _is_admin(actor) and target["is_system"]:
+    if not is_admin(actor) and target["is_system"]:
         raise HTTPException(status_code=403, detail="只有管理员可以修改系统角色")
 
     updates: list[str] = []

@@ -39,6 +39,7 @@ class UserUpdate(BaseModel):
     role_codes: list[str] | None = None
     status: Literal["active", "disabled"] | None = None
     password: str | None = Field(default=None, max_length=1024)
+    confirm_password: str | None = Field(default=None, max_length=1024, repr=False)
     class_public_ids: list[UUID] | None = None
     subject_public_ids: list[UUID] | None = None
     permissions: dict[str, bool] | None = None

@@ -1,17 +1,19 @@
 """用户管理路由（多角色 + 用户级权限覆盖）。"""
 
 import json
+import logging
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 
 from ..audit import write_audit
-from ..auth import current_user, hash_password
+from ..auth import current_user, effective_roles, hash_password, is_admin, verify_password
 from ..db import get_db
 from ..permissions import (
     CAPABILITY_LABELS,
     capabilities_for,
     get_user_scope,
+    load_scope,
     normalize_permissions,
     require_capability,
 )
@@ -71,17 +73,13 @@ def _resolve_roles(conn, codes: list[str]) -> list[dict]:
     return roles
 
 
-def _is_admin(user: dict) -> bool:
-    return "admin" in (user.get("role_codes") or []) or user.get("role") == "admin"
-
-
 def _grantable_caps(user: dict) -> set[str]:
     caps = capabilities_for(user)
     return {key for key in CAPABILITY_LABELS if caps.get(key)}
 
 
 def _assert_can_grant(actor: dict, permissions: dict[str, bool]) -> None:
-    if _is_admin(actor):
+    if is_admin(actor):
         return
     allowed = _grantable_caps(actor)
     extra = [key for key, value in permissions.items() if value and key not in allowed]
@@ -93,10 +91,12 @@ def _assert_can_grant(actor: dict, permissions: dict[str, bool]) -> None:
 
 
 def _assert_roles_grantable(actor: dict, roles: list[dict]) -> None:
-    if _is_admin(actor):
+    if is_admin(actor):
         return
     allowed = _grantable_caps(actor)
     for role in roles:
+        if role["code"] == "admin":
+            raise HTTPException(403, "不能授予管理员角色")
         for key, value in (role.get("permissions") or {}).items():
             if value and key not in allowed:
                 raise HTTPException(
@@ -118,36 +118,21 @@ def _assert_scope_grantable(
             raise HTTPException(status_code=403, detail="不能授予超出自身的科目范围")
 
 
-def _user_is_admin(conn, user_id: int) -> bool:
-    return conn.execute(
-        """
-        SELECT 1 FROM user_roles ur
-        JOIN roles r ON r.id = ur.role_id
-        WHERE ur.user_id = %s AND r.code = 'admin'
-        """,
-        (user_id,),
-    ).fetchone() is not None
-
-
-def _target_exceeds_actor(conn, target: dict, actor: dict) -> bool:
-    if _is_admin(actor):
-        return False
-    allowed = _grantable_caps(actor)
-    target_caps = {
-        key for key, value in (target.get("permissions") or {}).items() if value
-    }
-    for row in conn.execute(
-        """
-        SELECT r.permissions FROM user_roles ur
-        JOIN roles r ON r.id = ur.role_id
-        WHERE ur.user_id = %s
-        """,
-        (target["id"],),
-    ).fetchall():
-        for key, value in (row["permissions"] or {}).items():
-            if value:
-                target_caps.add(key)
-    return bool(target_caps - allowed)
+def _check_target(conn, actor, actor_scope, target, *, reset=False):
+    if actor["id"] == target["id"]:
+        if reset:
+            raise HTTPException(403, "请在个人设置中验证原密码并改密")
+        return
+    target = {**target, **effective_roles(conn, target)}
+    # 同样限制先降权再重置；同级管理员通过本人改密或受控的运维恢复流程处理。
+    if is_admin(target) or not _grantable_caps(target) < _grantable_caps(actor):
+        raise HTTPException(403, "只能管理权限低于自己的账号")
+    if not is_admin(actor):
+        target_scope = load_scope(conn, target)
+        for dimension in ("classes", "subjects"):
+            if target_scope[f"all_{dimension}"] and not actor_scope[f"all_{dimension}"]:
+                raise HTTPException(403, "目标账号超出管理范围")
+        _assert_scope_grantable(actor_scope, target_scope["class_ids"], target_scope["subject_ids"])
 
 
 def _set_roles(conn, user_id: int, roles: list[dict]) -> None:
@@ -288,16 +273,23 @@ def update_user(
 ):
     target = conn.execute(
         "SELECT id, username, role, status, token_version, permissions "
-        "FROM users WHERE public_id = %s",
+        "FROM users WHERE public_id = %s FOR UPDATE",
         (user_pid,),
     ).fetchone()
     if target is None:
         raise HTTPException(status_code=404, detail="用户不存在")
 
-    if _user_is_admin(conn, target["id"]) and not _is_admin(actor):
-        raise HTTPException(status_code=403, detail="不能修改管理员账号")
-    if target["id"] != actor["id"] and _target_exceeds_actor(conn, target, actor):
-        raise HTTPException(status_code=403, detail="不能修改权限高于自己的用户")
+    reset = body.password is not None
+    try:
+        _check_target(conn, actor, actor_scope, target, reset=reset)
+        if reset:
+            credential = conn.execute("SELECT password_hash FROM users WHERE id = %s", (actor["id"],)).fetchone()
+            if not body.confirm_password or not verify_password(credential["password_hash"], body.confirm_password):
+                raise HTTPException(403, "重置密码需要验证操作者本人的密码")
+    except HTTPException:
+        if reset:
+            logging.getLogger(__name__).warning("拒绝密码重置 actor_id=%s target_id=%s", actor["id"], target["id"])
+        raise
 
     if target["id"] == actor["id"]:
         if (
@@ -374,11 +366,13 @@ def update_user(
     write_audit(
         conn,
         actor=actor["username"],
-        action="user.update",
+        action="user.password_reset" if reset else "user.update",
         table_name="users",
         record_id=str(target["id"]),
-        new_value=body.model_dump(exclude_none=True, exclude={"password"}),
+        new_value=body.model_dump(exclude_none=True, exclude={"password", "confirm_password"}),
     )
+    if reset:
+        logging.getLogger(__name__).warning("管理端密码重置 actor_id=%s target_id=%s", actor["id"], target["id"])
     return _user_detail(conn, target["id"])
 
 
@@ -387,18 +381,16 @@ def disable_user(
     user_pid: UUID,
     conn=Depends(get_db),
     actor=Depends(require_capability("manage_users")),
+    actor_scope=Depends(get_user_scope),
 ):
     target = conn.execute(
-        "SELECT id, username, permissions FROM users WHERE public_id = %s", (user_pid,)
+        "SELECT id, username, role, permissions FROM users WHERE public_id = %s FOR UPDATE", (user_pid,)
     ).fetchone()
     if target is None:
         raise HTTPException(status_code=404, detail="用户不存在")
     if target["id"] == actor["id"]:
         raise HTTPException(status_code=400, detail="不能禁用自己的账号")
-    if _user_is_admin(conn, target["id"]) and not _is_admin(actor):
-        raise HTTPException(status_code=403, detail="不能禁用管理员账号")
-    if _target_exceeds_actor(conn, target, actor):
-        raise HTTPException(status_code=403, detail="不能禁用权限高于自己的用户")
+    _check_target(conn, actor, actor_scope, target)
 
     conn.execute(
         "UPDATE users SET status = 'disabled', token_version = token_version + 1 WHERE id = %s",

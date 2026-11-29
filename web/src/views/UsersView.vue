@@ -81,13 +81,16 @@
             placeholder="字母/数字/下划线"
           />
         </el-form-item>
-        <el-form-item :label="editing ? '重置密码' : '密码'" :required="!editing">
+        <el-form-item v-if="!editingSelf" :label="editing ? '重置密码' : '临时密码'" :required="!editing">
           <el-input
             v-model="form.password"
             type="password"
             show-password
             :placeholder="editing ? '留空表示不修改' : '至少 8 位'"
           />
+        </el-form-item>
+        <el-form-item v-if="editing && form.password" label="操作者密码" required>
+          <el-input v-model="form.confirm_password" type="password" autocomplete="current-password" placeholder="输入你自己的密码以确认重置" />
         </el-form-item>
         <el-form-item label="姓名">
           <el-input v-model="form.display_name" />
@@ -236,6 +239,7 @@ const editing = ref<UserItem | null>(null)
 const form = reactive({
   username: '',
   password: '',
+  confirm_password: '',
   display_name: '',
   mode: 'roles' as 'roles' | 'custom',
   role_codes: [] as string[],
@@ -279,6 +283,7 @@ async function load() {
 function resetForm() {
   form.username = ''
   form.password = ''
+  form.confirm_password = ''
   form.display_name = ''
   form.mode = 'roles'
   form.role_codes = []
@@ -297,6 +302,7 @@ function openEdit(user: UserItem) {
   editing.value = user
   form.username = user.username
   form.password = ''
+  form.confirm_password = ''
   form.display_name = user.display_name || ''
   form.mode = user.roles.length ? 'roles' : 'custom'
   form.role_codes = user.roles.map((role) => role.code)
@@ -334,7 +340,14 @@ async function save() {
     body.class_public_ids = form.class_public_ids
     body.subject_public_ids = form.subject_public_ids
   }
-  if (editing.value && form.password) body.password = form.password
+  if (editing.value && form.password) {
+    if (!form.confirm_password) {
+      ElMessage.warning('请验证自己的密码以确认重置')
+      return
+    }
+    body.password = form.password
+    body.confirm_password = form.confirm_password
+  }
 
   saving.value = true
   try {
