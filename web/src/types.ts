@@ -26,6 +26,7 @@ export interface Exam {
 }
 
 export type ExamOption = Pick<Exam, 'public_id' | 'name'>
+export type ExamInfo = Pick<Exam, 'public_id' | 'name' | 'exam_type' | 'exam_date'>
 
 export interface ExamCreateInput {
   name: string

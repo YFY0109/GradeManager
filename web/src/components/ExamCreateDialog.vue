@@ -63,17 +63,11 @@
 import { reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { examApi, metaApi } from '../api'
-import type { ExamCreateInput, ExamOption, Subject } from '../types'
+import { examTypes } from '../examTypes'
+import type { ExamCreateInput, ExamInfo, Subject } from '../types'
 
 const visible = defineModel<boolean>({ required: true })
-const emit = defineEmits<{ created: [exam: ExamOption] }>()
-
-const examTypes = [
-  { value: 'weekly', label: '周考' },
-  { value: 'monthly', label: '月考' },
-  { value: 'midterm', label: '期中' },
-  { value: 'final', label: '期末' },
-] satisfies { value: ExamCreateInput['exam_type']; label: string }[]
+const emit = defineEmits<{ created: [exam: ExamInfo] }>()
 
 const creating = ref(false)
 const loadingSubjects = ref(false)
@@ -131,7 +125,7 @@ async function submit() {
     })
     ElMessage.success('考试已创建')
     visible.value = false
-    emit('created', data)
+    emit('created', { ...data, exam_type: form.exam_type, exam_date: form.exam_date || null })
   } catch {
     // API 客户端已提示错误，保留表单以便修改后重试。
   } finally {

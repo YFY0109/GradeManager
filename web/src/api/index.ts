@@ -32,7 +32,7 @@ export const authApi = {
 }
 
 export const metaApi = {
-  classes: () => http.get<ClassItem[]>('/classes'),
+  classes: (signal?: AbortSignal) => http.get<ClassItem[]>('/classes', { signal }),
   subjects: () => http.get<Subject[]>('/subjects'),
 }
 

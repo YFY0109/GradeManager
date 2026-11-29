@@ -1,15 +1,17 @@
 <template>
   <div class="page">
     <div class="page-header">
-      <h2 class="page-title">成绩录入</h2>
-      <div class="header-actions">
-        <el-button v-if="canCreate" :disabled="busy" @click="openCreateExam">
-          新增考试
+      <div>
+        <el-button v-if="selectedExam" link :disabled="saving" @click="returnToList">
+          ← 返回考试列表
         </el-button>
+        <h2 class="page-title">{{ selectedExam ? `${selectedExam.name} · 成绩录入` : '成绩录入' }}</h2>
+      </div>
+      <div v-if="selectedExam" class="header-actions">
         <el-button
           :loading="loading"
-          :disabled="!examPid || busy"
-          @click="loadStudents"
+          :disabled="busy"
+          @click="refreshScores"
         >
           刷新
         </el-button>
@@ -23,104 +25,122 @@
           保存{{ dirtyCount ? `（${dirtyCount} 项）` : '' }}
         </el-button>
       </div>
+      <el-button v-else-if="canCreate" type="primary" :disabled="loadingExams" @click="createDialogVisible = true">
+        新增考试
+      </el-button>
     </div>
 
-    <div class="toolbar">
-      <el-select
-        v-model="examPid"
-        placeholder="选择考试"
-        style="width: 240px"
-        :disabled="busy"
-        @change="changeSelection"
-      >
-        <el-option
-          v-for="exam in exams"
-          :key="exam.public_id"
-          :label="exam.name"
-          :value="exam.public_id"
-        />
-      </el-select>
-      <el-select
-        v-model="classPid"
-        placeholder="选择班级"
-        style="width: 160px"
-        :disabled="busy"
-        @change="changeSelection"
-      >
-        <el-option
-          v-for="cls in classes"
-          :key="cls.public_id"
-          :label="cls.name"
-          :value="cls.public_id"
-        />
-      </el-select>
-      <span v-if="canEnter" class="muted">留空表示缺考；Tab 切换单元格</span>
-      <span v-else class="muted">当前账号对该范围只读</span>
+    <div v-if="!selectedExam" v-loading="loadingExams" class="exam-list">
+      <div v-if="exams.length" class="exam-grid">
+        <el-card v-for="exam in exams" :key="exam.public_id" shadow="hover">
+          <div class="exam-card-heading">
+            <h3>{{ exam.name }}</h3>
+            <el-tag size="small">{{ examTypeLabel(exam.exam_type) }}</el-tag>
+          </div>
+          <p class="muted exam-date">{{ exam.exam_date || '未设置日期' }}</p>
+          <div class="header-actions">
+            <el-button v-if="canEnter" size="small" type="primary" @click="openExam(exam.public_id)">
+              录入成绩
+            </el-button>
+          </div>
+        </el-card>
+      </div>
+      <el-empty v-else-if="!loadingExams" :description="listFailed ? '考试列表加载失败' : '暂无考试'">
+        <el-button v-if="listFailed" @click="loadExams">重试</el-button>
+      </el-empty>
     </div>
 
-    <el-table
-      v-loading="loading"
-      :data="rows"
-      border
-      stripe
-      height="calc(100vh - 250px)"
-      empty-text="暂无学生数据"
-    >
-      <el-table-column prop="student_no" label="考号" width="110" fixed />
-      <el-table-column prop="name" label="姓名" width="100" fixed />
-      <el-table-column
-        v-for="sub in subjects"
-        :key="sub.public_id"
-        :label="`${sub.name}（${sub.full_score}）`"
-        min-width="120"
-      >
-        <template #default="{ row }">
-          <el-input
-            v-if="canEnter"
-            :model-value="cellValue(row, sub)"
-            :disabled="busy"
-            size="small"
-            inputmode="decimal"
-            placeholder="缺考"
-            @update:model-value="(value: string) => setCell(row, sub, value)"
+    <template v-else>
+      <div class="toolbar">
+        <el-select
+          :model-value="classPid"
+          placeholder="选择班级"
+          style="width: 160px"
+          :disabled="busy"
+          @change="selectClass"
+        >
+          <el-option
+            v-for="cls in classes"
+            :key="cls.public_id"
+            :label="cls.name"
+            :value="cls.public_id"
           />
-          <span v-else>{{ row.scores[sub.name] ?? '—' }}</span>
-        </template>
-      </el-table-column>
-    </el-table>
+        </el-select>
+        <span v-if="canEnter" class="muted">留空表示缺考；Tab 切换单元格</span>
+        <span v-else class="muted">当前账号对该范围只读</span>
+      </div>
+
+      <el-table
+        v-loading="loading"
+        :data="rows"
+        border
+        stripe
+        height="calc(100vh - 250px)"
+        empty-text="暂无学生数据"
+      >
+        <el-table-column prop="student_no" label="考号" width="110" fixed />
+        <el-table-column prop="name" label="姓名" width="100" fixed />
+        <el-table-column
+          v-for="sub in subjects"
+          :key="sub.public_id"
+          :label="`${sub.name}（${sub.full_score}）`"
+          min-width="120"
+        >
+          <template #default="{ row }">
+            <el-input
+              v-if="canEnter"
+              :model-value="cellValue(row, sub)"
+              :disabled="busy"
+              size="small"
+              inputmode="decimal"
+              placeholder="缺考"
+              @update:model-value="(value: string) => setCell(row, sub, value)"
+            />
+            <span v-else>{{ row.scores[sub.name] ?? '—' }}</span>
+          </template>
+        </el-table-column>
+      </el-table>
+    </template>
 
     <ExamCreateDialog v-if="canCreate" v-model="createDialogVisible" @created="selectCreatedExam" />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { examApi, metaApi } from '../api'
 import ExamCreateDialog from '../components/ExamCreateDialog.vue'
+import { examTypeLabel } from '../examTypes'
 import { useAuthStore } from '../stores/auth'
-import type { ClassItem, ExamDetail, ExamOption, ExamSubject, Student } from '../types'
+import type { ClassItem, ExamDetail, ExamInfo, ExamSubject, Student } from '../types'
 
 const route = useRoute()
+const router = useRouter()
 const auth = useAuthStore()
 const canEnter = computed(() => auth.can('enter_scores'))
 const canCreate = computed(() => auth.can('create_exam'))
 
-const exams = ref<ExamOption[]>([])
+const exams = ref<ExamInfo[]>([])
 const classes = ref<ClassItem[]>([])
+const classesLoaded = ref(false)
 const loadedExam = ref<ExamDetail | null>(null)
 const rows = ref<Student[]>([])
-const examPid = ref('')
+const selectedExam = computed(() => exams.value.find((exam) => exam.public_id === route.query.exam))
+const examPid = computed(() => selectedExam.value?.public_id)
 const classPid = ref('')
-const loading = ref(true)
+const loadingExams = ref(true)
+const listFailed = ref(false)
+const loading = ref(false)
 const saving = ref(false)
 const busy = computed(() => loading.value || saving.value)
 const createDialogVisible = ref(false)
+let scoreRequest: AbortController | null = null
 
 const subjects = computed(() => {
   const exam = loadedExam.value
-  if (exam?.public_id !== examPid.value) return []
+  if (!exam || exam.public_id !== examPid.value) return []
   const scope = auth.user?.scope
   if (scope?.all_subjects) return exam.subjects
   const allowed = new Set(scope?.subject_public_ids ?? [])
@@ -165,33 +185,52 @@ const dirtyCount = computed(() => {
   return count
 })
 
-async function openCreateExam() {
+async function confirmDiscard() {
+  if (saving.value) {
+    ElMessage.info('正在保存成绩，请稍候')
+    return false
+  }
   const hasUnsavedScores = Object.entries(edits).some(
     ([key, raw]) => parseScore(raw) !== (originals.value[key] ?? null),
   )
-  if (hasUnsavedScores) {
-    try {
-      await ElMessageBox.confirm(
-        '创建成功后会切换到新考试，当前未保存的成绩将丢失。是否继续？',
-        '未保存的成绩',
-        { type: 'warning', confirmButtonText: '继续', cancelButtonText: '取消' },
-      )
-    } catch {
-      return
-    }
+  if (!hasUnsavedScores) return true
+  try {
+    await ElMessageBox.confirm('继续后将丢失未保存的成绩。', '未保存的成绩', {
+      type: 'warning', confirmButtonText: '放弃修改', cancelButtonText: '继续录入',
+    })
+    return true
+  } catch {
+    return false
   }
-  createDialogVisible.value = true
 }
 
-function selectCreatedExam(exam: ExamOption) {
+onBeforeRouteUpdate((to) => to.query.exam === route.query.exam || confirmDiscard())
+onBeforeRouteLeave(() => !auth.isLoggedIn || confirmDiscard())
+
+function openExam(pid: string) {
+  return router.push({ name: 'scores', query: { exam: pid } })
+}
+
+function returnToList() {
+  return router.push({ name: 'scores' })
+}
+
+function selectCreatedExam(exam: ExamInfo) {
   exams.value.unshift(exam)
-  examPid.value = exam.public_id
-  return changeSelection()
+  return openExam(exam.public_id)
 }
 
-function changeSelection() {
+async function selectClass(pid: string) {
+  const currentExam = examPid.value
+  if (pid === classPid.value || busy.value) return
+  if (!(await confirmDiscard()) || examPid.value !== currentExam) return
+  classPid.value = pid
   setRows([])
-  return loadStudents()
+  await loadStudents()
+}
+
+async function refreshScores() {
+  if (await confirmDiscard()) await loadStudents()
 }
 
 function setRows(students: Student[]) {
@@ -209,24 +248,42 @@ function setRows(students: Student[]) {
 }
 
 async function loadStudents() {
-  if (!examPid.value) return
+  const pid = examPid.value
+  if (!pid) return
+  scoreRequest?.abort()
+  const request = new AbortController()
+  scoreRequest = request
+  const { signal } = request
   loading.value = true
   try {
-    if (loadedExam.value?.public_id !== examPid.value) {
-      const { data } = await examApi.detail(examPid.value)
+    if (!classesLoaded.value) {
+      const { data } = await metaApi.classes(signal)
+      if (signal.aborted) return
+      classes.value = data
+      classesLoaded.value = true
+      classPid.value = data[0]?.public_id || ''
+    }
+    if (loadedExam.value?.public_id !== pid) {
+      const { data } = await examApi.detail(pid, signal)
+      if (signal.aborted) return
       loadedExam.value = data
     }
     if (!classPid.value) return
-    const { data } = await examApi.students(examPid.value, classPid.value)
-    setRows(data)
+    const { data } = await examApi.students(pid, classPid.value, signal)
+    if (!signal.aborted) setRows(data)
   } catch {
     // API 客户端已提示错误，可用「刷新」重试。
   } finally {
-    loading.value = false
+    if (scoreRequest === request) {
+      scoreRequest = null
+      loading.value = false
+    }
   }
 }
 
 async function save() {
+  const pid = examPid.value
+  if (!pid || busy.value) return
   const items: {
     student_public_id: string
     subject_public_id: string
@@ -253,34 +310,44 @@ async function save() {
   }
   saving.value = true
   try {
-    const { data } = await examApi.saveScores(examPid.value, items)
+    const { data } = await examApi.saveScores(pid, items)
     ElMessage.success(`已保存 ${data.saved} 项，实际变更 ${data.changed} 项`)
-    await loadStudents()
+    if (pid === examPid.value) await loadStudents()
+  } catch {
+    // 请求错误已由 API 客户端提示；保留未保存的修改。
   } finally {
     saving.value = false
   }
 }
 
-onMounted(async () => {
+async function loadExams() {
+  loadingExams.value = true
+  listFailed.value = false
   try {
-    const [examRes, classRes] = await Promise.all([
-      examApi.list(),
-      metaApi.classes(),
-    ])
-    exams.value = examRes.data
-    classes.value = classRes.data
-
-    const queryExam = route.query.exam as string | undefined
-    examPid.value =
-      queryExam && exams.value.some((item) => item.public_id === queryExam)
-        ? queryExam
-        : exams.value[0]?.public_id || ''
-    classPid.value = classes.value[0]?.public_id || ''
-    await loadStudents()
+    const { data } = await examApi.list()
+    exams.value = data
+  } catch {
+    listFailed.value = true
   } finally {
-    loading.value = false
+    loadingExams.value = false
   }
-})
+}
+
+watch(
+  examPid,
+  (pid) => {
+    scoreRequest?.abort()
+    scoreRequest = null
+    loading.value = false
+    loadedExam.value = null
+    setRows([])
+    if (pid) void loadStudents()
+  },
+  { flush: 'sync' },
+)
+
+onMounted(loadExams)
+onBeforeUnmount(() => scoreRequest?.abort())
 </script>
 
 <style scoped>
@@ -292,5 +359,36 @@ onMounted(async () => {
 
 .header-actions :deep(.el-button + .el-button) {
   margin-left: 0;
+}
+
+.exam-list {
+  min-height: 150px;
+}
+
+.exam-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr));
+  gap: 16px;
+}
+
+.exam-card-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.exam-card-heading h3 {
+  margin: 0;
+  font-size: 16px;
+  overflow-wrap: anywhere;
+}
+
+.exam-card-heading :deep(.el-tag) {
+  flex-shrink: 0;
+}
+
+.exam-date {
+  margin: 8px 0 12px;
 }
 </style>
