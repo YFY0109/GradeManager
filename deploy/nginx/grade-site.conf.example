@@ -17,6 +17,7 @@ server {
 server {
     listen 80;
     server_name grade.example.com;
+    # 使用实际公网 HTTPS 地址；非标准端口写在跳转 URL 中。
     return 301 https://grade.example.com$request_uri;
 }
 server {
@@ -37,8 +38,8 @@ server {
     proxy_hide_header X-Frame-Options;
     proxy_hide_header Referrer-Policy;
     proxy_hide_header Content-Security-Policy;
-    # 与 GM_PUBLIC_ORIGIN 一致；非标准 HTTPS 端口需显式写入 Host。
-    proxy_set_header Host grade.example.com;
+    # 保留请求中的公网端口；应用独立与 GM_PUBLIC_ORIGIN 比对。
+    proxy_set_header Host $http_host;
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
     location ~ ^/api/auth/(login|token)/?$ {

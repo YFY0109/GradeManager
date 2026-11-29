@@ -31,7 +31,7 @@ uv run python scripts/db_exec.py db/007_login_audit_rollups.sql
 uv run python scripts/db_exec.py db/008_audit_archive.sql
 ```
 
-`init_env.py` 会为新环境生成 `.env` 和随机的 `GM_JWT_SECRET`。应用的数据库连接由 `.env` 中的 `GM_DSN` 指定。
+`init_env.py` 会为新环境生成 `.env` 和随机的 `GM_JWT_SECRET`。应用的数据库连接由 `.env` 中的 `GM_DSN` 指定。首次生产启动前须取消注释并填写 `GM_PUBLIC_ORIGIN`（含公网非标准端口）；若 Nginx 在另一容器内，按[部署清单](docs/M4-部署.md#预发验收)填写实际可信的代理地址。
 
 ### 2. 创建管理员并启动后端
 

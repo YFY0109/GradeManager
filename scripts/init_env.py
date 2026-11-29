@@ -20,3 +20,4 @@ else:
     )
     env_path.write_text(content, encoding="utf-8")
     print(f"已生成: {env_path} (JWT secret 已随机生成)")
+    print("生产启动前必须设置 GM_PUBLIC_ORIGIN；Nginx 与应用分属容器时，还需设置 GM_TRUSTED_PROXIES。")

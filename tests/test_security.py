@@ -168,6 +168,19 @@ class SecurityBoundaries(unittest.TestCase):
             with TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 40100)) as probe:
                 self.assertEqual(probe.get("/health").status_code, 200)
 
+    def test_container_proxy_preserves_public_port_and_requires_trusted_peer(self):
+        origin = parse_origin("https://school.example.test:8443")
+        proxies = parse_trusted_proxies("172.30.0.2/32")
+        with patch.object(request_security, "DEVELOPMENT", False), patch.object(request_security, "PUBLIC_ORIGIN", origin), \
+             patch.object(request_security, "TRUSTED_PROXIES", proxies):
+            headers = {"X-Forwarded-Proto": "https"}
+            base_url = "http://school.example.test:8443"
+            with TestClient(app, base_url=base_url, client=("172.30.0.2", 40100)) as proxy:
+                self.assertEqual(proxy.post("/api/auth/token", headers=headers, content="{}").status_code, 415)
+                self.assertEqual(proxy.get("/health", headers={**headers, "Host": "school.example.test"}).status_code, 400)
+            with TestClient(app, base_url=base_url, client=("172.30.0.3", 40100)) as direct:
+                self.assertEqual(direct.post("/api/auth/token", headers=headers, content="{}").status_code, 403)
+
     def test_request_policy_before_database(self):
         with patch.object(request_security, "DEVELOPMENT", False):
             client = TestClient(app, base_url=ORIGIN)
