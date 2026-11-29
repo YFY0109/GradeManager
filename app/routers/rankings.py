@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from ..auth import current_user
 from ..db import get_db
-from ..exam_access import visible_exam
+from ..exam_access import can_view_exam_total, visible_exam
 from ..permissions import (
     assert_class_allowed,
     assert_subject_allowed,
@@ -248,15 +248,16 @@ def common_subject_ranks(
 
 @router.get("/exams/{exam_pid}/rankings/total")
 def grade_total_rank(
-    exam_pid: UUID,
+    exam=Depends(visible_exam),
     conn=Depends(get_db),
     user=Depends(require_capability("can_rank_grade")),
     scope=Depends(get_user_scope),
 ):
-    if not capabilities_for(user)["view_total"]:
+    caps = capabilities_for(user)
+    if not can_view_exam_total(caps, exam):
         raise HTTPException(status_code=403, detail="无权限：查看总分")
     return query_rank(
-        conn, _exam_id(conn, exam_pid), class_ids=_scope_class_ids(scope), capabilities=capabilities_for(user)
+        conn, exam["id"], class_ids=_scope_class_ids(scope), capabilities=caps
     )
 
 
@@ -283,22 +284,23 @@ def grade_subject_rank(
 
 @router.get("/exams/{exam_pid}/rankings/classes/{class_pid}/total")
 def class_total_rank(
-    exam_pid: UUID,
     class_pid: UUID,
+    exam=Depends(visible_exam),
     conn=Depends(get_db),
     user=Depends(require_capability("can_rank_class")),
     scope=Depends(get_user_scope),
 ):
-    if not capabilities_for(user)["view_total"]:
+    caps = capabilities_for(user)
+    if not can_view_exam_total(caps, exam):
         raise HTTPException(status_code=403, detail="无权限：查看总分")
     class_id = _class_id(conn, class_pid)
     assert_class_allowed(scope, class_id)
     return query_rank(
         conn,
-        _exam_id(conn, exam_pid),
+        exam["id"],
         class_id=class_id,
         scope="class",
-        capabilities=capabilities_for(user),
+        capabilities=caps,
     )
 
 
@@ -627,17 +629,19 @@ def filter_stats(
 @router.get("/exams/{exam_pid}/stats")
 def stats(
     exam_pid: UUID,
+    exam=Depends(visible_exam),
     conn=Depends(get_db),
     user=Depends(require_capability("can_report_grade")),
     scope=Depends(get_user_scope),
 ):
-    if not capabilities_for(user)["view_stats"]:
+    caps = capabilities_for(user)
+    if not caps["view_stats"]:
         raise HTTPException(status_code=403, detail="无权限：查看汇总指标")
     data = stats_data(exam_pid, conn, _scope_class_ids(scope))
     return filter_stats(
         data,
         conn=conn,
         scope=scope,
-        include_total=capabilities_for(user)["view_total"],
-        include_subject=capabilities_for(user)["view_subject"],
+        include_total=can_view_exam_total(caps, exam),
+        include_subject=caps["view_subject"],
     )

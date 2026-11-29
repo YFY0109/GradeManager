@@ -269,12 +269,15 @@ def _sorted_students(
     ranks: dict,
     class_id: int | None = None,
     allowed_class_ids: set[int] | None = None,
+    by_total: bool = True,
 ) -> list[dict]:
     students = data["students"]
     if class_id is not None:
         students = [st for st in students if st["class_id"] == class_id]
     if allowed_class_ids is not None:
         students = [st for st in students if st["class_id"] in allowed_class_ids]
+    if not by_total:
+        return sorted(students, key=lambda st: (st["class_id"], st["student_no"]))
 
     def key(st):
         info = ranks["info"][st["id"]]
@@ -367,6 +370,7 @@ def build_full_workbook(
     """
     ranks = build_rankings(data)
     columns = build_columns(data, tpl, capabilities)
+    by_total = capabilities is None or bool(capabilities.get("view_total"))
     exam_name = data["exam"]["name"]
     title = tpl.title.replace("{exam_name}", exam_name) if tpl.title else None
 
@@ -383,7 +387,7 @@ def build_full_workbook(
         _write_sheet(
             ws,
             _sorted_students(
-                data, ranks, allowed_class_ids=allowed_class_ids
+                data, ranks, allowed_class_ids=allowed_class_ids, by_total=by_total
             ),
             columns,
             data,
@@ -397,7 +401,7 @@ def build_full_workbook(
         for cls in data["classes"]:
             if allowed_class_ids is not None and cls["id"] not in allowed_class_ids:
                 continue
-            students = _sorted_students(data, ranks, class_id=cls["id"])
+            students = _sorted_students(data, ranks, class_id=cls["id"], by_total=by_total)
             if not students:
                 continue
             sheet_name = cls["name"][:31]

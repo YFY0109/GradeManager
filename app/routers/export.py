@@ -17,7 +17,7 @@ from fastapi.responses import StreamingResponse
 
 from ..audit import write_audit
 from ..db import get_db
-from ..exam_access import visible_exam
+from ..exam_access import can_view_exam_total, visible_exam
 from ..export_config import load_template
 from ..export_full import build_full_workbook, load_full_data
 from ..permissions import (
@@ -30,7 +30,6 @@ from ..permissions import (
 from ..xlsx_style import apply_sheet_style
 from .rankings import (
     _class_id,
-    _exam_id,
     _scope_class_ids,
     _subject_id,
     filter_stats,
@@ -41,7 +40,6 @@ from .rankings import (
 router = APIRouter(
     prefix="/api",
     tags=["export"],
-    dependencies=[Depends(visible_exam)],
     responses={
         400: {"description": "请求参数或业务校验错误"},
         401: {"description": "未登录或 token 无效"},
@@ -65,7 +63,7 @@ def _xlsx_response(wb, filename: str) -> StreamingResponse:
 
 
 def _export_full(
-    conn, exam_id: int, export_scope: str, user_scope: dict, capabilities: dict
+    conn, exam: dict, export_scope: str, user_scope: dict, capabilities: dict
 ) -> StreamingResponse:
     if export_scope not in ("all", "grade", "classes"):
         raise HTTPException(
@@ -75,11 +73,11 @@ def _export_full(
         raise HTTPException(
             status_code=403, detail="无权限导出完整成绩表（需要年级报告权限）"
         )
-    if not user_scope["all_subjects"]:
+    if not exam["subjects_complete"]:
         raise HTTPException(
             status_code=403, detail="无权限导出完整成绩表（包含其他科目）"
         )
-    data = load_full_data(conn, exam_id)
+    data = load_full_data(conn, exam["id"])
     if not data["subjects"]:
         raise HTTPException(status_code=400, detail="该考试尚未配置科目")
     allowed_class_ids = (
@@ -193,23 +191,21 @@ def _export_rank(
 
 
 def _export_stats(
-    conn, exam_pid: UUID, exam_id: int, user: dict, user_scope: dict
+    conn, exam: dict, caps: dict, user_scope: dict
 ) -> StreamingResponse:
-    if not capabilities_for(user)["can_report_grade"] or not capabilities_for(
-        user
-    )["view_stats"]:
+    if not (caps["can_report_grade"] and caps["view_stats"]):
         raise HTTPException(
             status_code=403,
             detail="无权限：导出统计表（需要年级报告与汇总指标权限）",
         )
     tpl = load_template(conn, "stats")
-    data = stats_data(exam_pid, conn, _scope_class_ids(user_scope))
+    data = stats_data(exam["public_id"], conn, _scope_class_ids(user_scope))
     data = filter_stats(
         data,
         conn=conn,
         scope=user_scope,
-        include_total=capabilities_for(user)["view_total"],
-        include_subject=capabilities_for(user)["view_subject"],
+        include_total=caps["view_total"],
+        include_subject=caps["view_subject"],
     )
     styles = tpl.styles
 
@@ -220,10 +216,7 @@ def _export_stats(
     title_rows = 0
     row = 1
     if tpl.title:
-        exam_name = conn.execute(
-            "SELECT name FROM exams WHERE id = %s", (exam_id,)
-        ).fetchone()["name"]
-        ws.cell(row=1, column=1, value=tpl.title.replace("{exam_name}", exam_name))
+        ws.cell(row=1, column=1, value=tpl.title.replace("{exam_name}", exam["name"]))
         ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=11)
         title_rows = 1
         row = 2
@@ -332,16 +325,18 @@ def _export_stats(
 
 @router.get("/exams/{exam_pid}/export.xlsx")
 def export_xlsx(
-    exam_pid: UUID,
     kind: str = "grade_rank",
     scope: str = "all",
     subject_pid: UUID | None = None,
     class_pid: UUID | None = None,
+    exam=Depends(visible_exam),
     conn=Depends(get_db),
     user=Depends(require_capability("export")),
     user_scope=Depends(get_user_scope),
 ):
-    exam_id = _exam_id(conn, exam_pid)
+    exam_id = exam["id"]
+    caps = capabilities_for(user)
+    caps["view_total"] = can_view_exam_total(caps, exam)
     audit_payload = {
         "kind": kind,
         "scope": scope,
@@ -359,11 +354,10 @@ def export_xlsx(
             new_value=audit_payload,
         )
         return _export_full(
-            conn, exam_id, scope, user_scope, capabilities_for(user)
+            conn, exam, scope, user_scope, caps
         )
 
     if kind in ("grade_rank", "class_rank"):
-        caps = capabilities_for(user)
         if kind == "grade_rank" and not caps["can_rank_grade"]:
             raise HTTPException(status_code=403, detail="无权限：导出年级排名")
         if kind == "class_rank" and not caps["can_rank_class"]:
@@ -373,7 +367,7 @@ def export_xlsx(
         subject_id = _subject_id(conn, subject_pid) if subject_pid else None
         class_id = _class_id(conn, class_pid) if class_pid else None
         if subject_id is None:
-            if not capabilities_for(user)["view_total"]:
+            if not caps["view_total"]:
                 raise HTTPException(
                     status_code=403, detail="无权限：查看总分与总分排名"
                 )
@@ -404,7 +398,7 @@ def export_xlsx(
             record_id=str(exam_id),
             new_value=audit_payload,
         )
-        return _export_stats(conn, exam_pid, exam_id, user, user_scope)
+        return _export_stats(conn, exam, caps, user_scope)
 
     raise HTTPException(
         status_code=400,

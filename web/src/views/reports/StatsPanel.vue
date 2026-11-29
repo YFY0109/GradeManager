@@ -241,7 +241,7 @@
         <el-table :data="sortedClassRows" row-key="class_public_id" border size="small">
           <el-table-column prop="class" label="班级" width="90" fixed />
           <el-table-column prop="students" label="人数" width="80" />
-          <el-table-column prop="complete" label="齐全" width="80" />
+          <el-table-column v-if="canViewTotal" prop="complete" label="齐全" width="80" />
           <template v-for="column in classMeanColumns" :key="column.key">
             <el-table-column :label="`${column.label}均分`" width="105">
               <template #default="{ row }">{{ fixed(column.average(row), 2) }}</template>
@@ -386,7 +386,7 @@ let radarChart: ReturnType<typeof echarts.init> | null = null
 
 const canRankGrade = computed(() => auth.can('can_rank_grade'))
 const gradeBenchmarks = computed(() => auth.can('can_report_grade') && !!auth.user?.scope.all_classes)
-const canViewTotal = computed(() => auth.can('view_total'))
+const canViewTotal = computed(() => !!data.value?.total)
 const subjectNames = computed(() =>
   (data.value?.subjects ?? []).map((subject) => subject.name),
 )
@@ -435,7 +435,7 @@ const classMeanColumns = computed(() => {
 
 const classSortMetrics = computed(() => [
   { key: 'students', label: '人数', value: (row: ClassOverview) => row.students },
-  { key: 'complete', label: '齐全人数', value: (row: ClassOverview) => row.complete },
+  ...(canViewTotal.value ? [{ key: 'complete', label: '齐全人数', value: (row: ClassOverview) => row.complete }] : []),
   ...classMeanColumns.value.map((column) => ({
     key: column.key,
     label: `${column.label}均分`,

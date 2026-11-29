@@ -24,6 +24,7 @@ export interface Exam {
   exam_date: string | null
   status: string
   score_rows: number
+  subjects_complete?: boolean
 }
 
 export type ExamOption = Pick<Exam, 'public_id' | 'name'>
@@ -50,7 +51,6 @@ export interface ExamSubject {
 
 export interface ExamDetail extends Exam {
   subjects: ExamSubject[]
-  subjects_complete?: boolean
 }
 
 export interface ClassItem {
@@ -196,7 +196,7 @@ export interface ClassOverview {
   class_public_id: string
   class: string
   students: number
-  complete: number
+  complete: number | null
   total_avg: number | null
   total_rank?: number | null
   subject_avg: Record<string, number | null>
@@ -295,7 +295,7 @@ export interface CutoffDoubleStat {
 
 export interface CutoffClassRow {
   class: string
-  eligible: number
+  eligible: number | null
   total_online: number | null
   total_rate: number | null
   contribution_rate: number | null
@@ -305,7 +305,7 @@ export interface CutoffClassRow {
 
 export interface CutoffLineResult {
   name: string
-  total: number
+  total: number | null
   ratio: number
   subject_ratio: number
   mode: 'above' | 'below'
@@ -325,7 +325,7 @@ export interface OverviewAnalytics {
     configured: boolean
     lines: {
       name: string
-      total: number
+      total: number | null
       ratio: number
       subject_ratio: number
       mode: 'above' | 'below'
@@ -360,7 +360,7 @@ export interface Overview {
   }
   config: StatsConfig
   students: number
-  full_total: number
+  full_total: number | null
   subjects: SubjectStat[]
   total: SubjectStat | null
   grade_levels: GradeLevelStat[]

@@ -9,19 +9,18 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from ..auth import current_user
 from ..db import get_db
-from ..exam_access import visible_exam
+from ..exam_access import can_view_exam_total, visible_exam
 from ..permissions import (
     assert_class_allowed,
     capabilities_for,
     get_user_scope,
 )
 from ..stats_config import StatsConfig, load_stats_config
-from .rankings import _class_id, _exam_id
+from .rankings import _class_id
 
 router = APIRouter(
     prefix="/api",
     tags=["overview"],
-    dependencies=[Depends(visible_exam)],
     responses={
         401: {"description": "未登录或 token 无效"},
         403: {"description": "无权访问该班级"},
@@ -477,7 +476,7 @@ def _build_analytics(
         critical["lines"].append(
             {
                 "name": line["name"],
-                "total": line["total"],
+                "total": line["total"] if caps["view_total"] else None,
                 "ratio": line["ratio"],
                 "subject_ratio": line["subject_ratio"],
                 "mode": line["mode"],
@@ -568,7 +567,7 @@ def _build_analytics(
         for cls in visible_classes:
             items = class_complete[cls["id"]]
             eligible = len(items)
-            row = {"class": cls["name"], "eligible": eligible}
+            row = {"class": cls["name"], "eligible": eligible if caps["view_total"] else None}
             if caps["view_total"]:
                 online = sum(
                     1 for _student, total in items if _meets(total, threshold, mode)
@@ -631,7 +630,7 @@ def _build_analytics(
         cutoffs["lines"].append(
             {
                 "name": line["name"],
-                "total": threshold,
+                "total": threshold if caps["view_total"] else None,
                 "ratio": line["ratio"],
                 "subject_ratio": line["subject_ratio"],
                 "mode": mode,
@@ -654,13 +653,15 @@ def _build_analytics(
 def overview(
     exam_pid: UUID,
     class_pid: UUID | None = None,
+    exam=Depends(visible_exam),
     conn=Depends(get_db),
     user=Depends(current_user),
     scope=Depends(get_user_scope),
 ):
-    exam_id = _exam_id(conn, exam_pid)
+    exam_id = exam["id"]
     class_id = _class_id(conn, class_pid) if class_pid else None
     caps = capabilities_for(user)
+    caps["view_total"] = can_view_exam_total(caps, exam)
     if not caps["view_stats"]:
         raise HTTPException(status_code=403, detail="无权限：查看汇总指标")
     if class_id is not None:
@@ -688,6 +689,7 @@ def overview(
         subjects = [s for s in all_subjects if s["id"] in allowed]
     if not caps["view_subject"]:
         subjects = []
+    total_subjects = all_subjects if caps["view_total"] else []
     grade_benchmarks = caps["can_report_grade"] and scope["all_classes"]
     class_ids = None if scope["all_classes"] else scope["class_ids"]
     if class_id is not None:
@@ -715,8 +717,9 @@ def overview(
     ).fetchall()
     score_rows = conn.execute(
         "SELECT sc.student_id, sc.subject_id, sc.score FROM scores sc JOIN students st ON st.id = sc.student_id "
-        "WHERE sc.exam_id = %s AND st.status = 'active' AND (%s::int[] IS NULL OR st.class_id = ANY(%s))",
-        (exam_id, class_ids, class_ids),
+        "WHERE sc.exam_id = %s AND st.status = 'active' AND (%s::int[] IS NULL OR st.class_id = ANY(%s)) "
+        "AND sc.subject_id = ANY(%s)",
+        (exam_id, class_ids, class_ids, [s["id"] for s in total_subjects or subjects]),
     ).fetchall()
     score_map = {
         (r["student_id"], r["subject_id"]): _f(r["score"]) for r in score_rows
@@ -727,7 +730,7 @@ def overview(
         if class_id is None
         else [s for s in students if s["class_id"] == class_id]
     )
-    full_total = sum(float(s["full_score"]) for s in all_subjects)
+    full_total = sum(float(s["full_score"]) for s in total_subjects)
 
     # 年级各科均分/标准差（用于超均率与 z 分数）
     grade_subject: dict[int, dict] = {}
@@ -801,35 +804,22 @@ def overview(
             absentees.append({"subject": sub["name"], "students": missing})
 
     # 总分（齐全学生）
-    complete = []
-    for student in scoped_students:
-        values = [
-            score_map.get((student["id"], sub["id"])) for sub in all_subjects
-        ]
-        if values and all(v is not None for v in values):
-            complete.append((student["id"], sum(values)))
-
-    total_values = [total for _, total in complete]
-    total_summary = _summary(total_values, config, full_total)
-    total_summary.update(
-        {
+    total_summary = None
+    grade_levels = []
+    segments = []
+    if caps["view_total"]:
+        total_values = [total for _, total in _complete_students(scoped_students, total_subjects, score_map)]
+        total_summary = _summary(total_values, config, full_total)
+        total_summary.update({
             "public_id": None,
             "name": "总分",
             "full_score": full_total,
-            "absent": len(scoped_students) - len(complete),
+            "absent": len(scoped_students) - len(total_values),
             "rank": None,
             "above_avg_rate": None,
-        }
-    )
-
-    # 等级分布/分段（总分）；无总分权限时清空
-    if caps["view_total"]:
+        })
         grade_levels = _grade_distribution(total_values, full_total, config)
         segments = _segments(total_values, full_total, config.segment_count)
-    else:
-        total_summary = None
-        grade_levels = []
-        segments = []
 
     # 优劣势学科（班级视角）
     advantages = {"strong": [], "weak": [], "z_scores": {}}
@@ -857,13 +847,7 @@ def overview(
     class_rows = []
     for cls in classes:
         cls_students = [s for s in students if s["class_id"] == cls["id"]]
-        cls_complete = []
-        for student in cls_students:
-            values = [
-                score_map.get((student["id"], sub["id"])) for sub in all_subjects
-            ]
-            if values and all(v is not None for v in values):
-                cls_complete.append(sum(values))
+        cls_complete = [total for _, total in _complete_students(cls_students, total_subjects, score_map)]
         cls_subject_avg = {}
         for sub in subjects:
             values = [
@@ -880,7 +864,7 @@ def overview(
                 "class_public_id": str(cls["public_id"]),
                 "class": cls["name"],
                 "students": len(cls_students),
-                "complete": len(cls_complete),
+                "complete": len(cls_complete) if caps["view_total"] else None,
                 "total_avg": (
                     (sum(cls_complete) / len(cls_complete))
                     if cls_complete
@@ -931,7 +915,7 @@ def overview(
         class_id=class_id,
         caps=caps,
         config=config,
-        all_subjects=all_subjects,
+        all_subjects=total_subjects,
         subjects=subjects,
         classes=[cls for cls in classes if cls["id"] == class_id] if class_id is not None and not grade_benchmarks else classes,
         students=scoped_students if class_id is not None and not grade_benchmarks else students,
@@ -959,7 +943,7 @@ def overview(
         },
         "config": config.model_dump(by_alias=True),
         "students": len(scoped_students),
-        "full_total": full_total,
+        "full_total": full_total if caps["view_total"] else None,
         "subjects": subject_rows,
         "total": total_summary,
         "grade_levels": grade_levels,

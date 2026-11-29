@@ -66,7 +66,7 @@
           <el-form-item label="科目">
             <el-select v-model="subjectPid" style="width: 180px">
               <el-option
-                v-if="auth.can('view_total')"
+                v-if="canViewTotal"
                 label="总分"
                 value=""
               />
@@ -84,7 +84,7 @@
           <el-button
             type="primary"
             :loading="downloading"
-            :disabled="!examPid"
+            :disabled="!canDownload"
             @click="download"
           >
             下载 Excel
@@ -119,18 +119,25 @@ const rankScope = ref<'grade' | 'class'>('grade')
 const classPid = ref('')
 const subjectPid = ref('')
 const downloading = ref(false)
+const loadingSubjects = ref(false)
 
-const canFull = computed(
-  () => !!auth.user?.scope.all_subjects && auth.can('can_report_grade'),
-)
 const canReportGrade = computed(() => auth.can('can_report_grade'))
 const canViewStats = computed(() => auth.can('view_stats'))
 const canRankGrade = computed(() => auth.can('can_rank_grade'))
 const canRankClass = computed(() => auth.can('can_rank_class'))
-const canRank = computed(() => canRankGrade.value || canRankClass.value)
 const currentExam = computed(() =>
   exams.value.find((item) => item.public_id === examPid.value),
 )
+const subjectsComplete = computed(() => currentExam.value?.subjects_complete ?? !!auth.user?.scope.all_subjects)
+const canFull = computed(() => subjectsComplete.value && canReportGrade.value)
+const canViewTotal = computed(() => subjectsComplete.value && auth.can('view_total'))
+const canRank = computed(() => (canRankGrade.value || canRankClass.value) && (canViewTotal.value || subjects.value.length > 0))
+const canDownload = computed(() => {
+  if (!examPid.value || loadingSubjects.value) return false
+  if (kind.value === 'full') return canFull.value
+  if (kind.value === 'stats') return canReportGrade.value && canViewStats.value
+  return canRank.value && (rankScope.value !== 'class' || !!classPid.value) && (canViewTotal.value || !!subjectPid.value)
+})
 
 function typeLabel(type: string) {
   return (
@@ -155,10 +162,7 @@ const previewName = computed(() => {
 })
 
 async function download() {
-  if (!examPid.value) {
-    ElMessage.warning('请选择考试')
-    return
-  }
+  if (!canDownload.value) return
   const params: {
     kind: string
     scope?: string
@@ -187,27 +191,25 @@ async function download() {
 }
 
 async function loadExamSubjects() {
-  if (!examPid.value) {
-    subjects.value = []
-    subjectPid.value = ''
-    return
-  }
-  const { data } = await examApi.detail(examPid.value)
-  const allowed = auth.user?.scope.all_subjects
-    ? null
-    : new Set(auth.user?.scope.subject_public_ids || [])
-  subjects.value = data.subjects.filter(
-    (item) => !allowed || allowed.has(item.public_id),
-  )
-  const valid =
-    subjectPid.value === '' && auth.can('view_total')
-  const currentExists = subjects.value.some(
-    (item) => item.public_id === subjectPid.value,
-  )
-  if (!valid && !currentExists) {
-    subjectPid.value = auth.can('view_total')
-      ? ''
-      : subjects.value[0]?.public_id || ''
+  const pid = examPid.value
+  if (!pid) return
+  loadingSubjects.value = true
+  subjects.value = []
+  try {
+    const { data } = await examApi.detail(pid)
+    if (pid !== examPid.value) return
+    if (currentExam.value && data.subjects_complete !== undefined) {
+      currentExam.value.subjects_complete = data.subjects_complete
+    }
+    subjects.value = auth.can('view_subject') ? data.subjects : []
+    if (!subjects.value.some((item) => item.public_id === subjectPid.value)) {
+      subjectPid.value = canViewTotal.value ? '' : subjects.value[0]?.public_id || ''
+    }
+    if ((kind.value === 'full' && !canFull.value) || (kind.value === 'rank' && !canRank.value)) {
+      kind.value = canFull.value ? 'full' : canRank.value ? 'rank' : 'stats'
+    }
+  } finally {
+    if (pid === examPid.value) loadingSubjects.value = false
   }
 }
 
@@ -227,9 +229,6 @@ onMounted(async () => {
   classPid.value = classes.value[0]?.public_id || ''
   await loadExamSubjects()
   rankScope.value = canRankGrade.value ? 'grade' : 'class'
-  if (!canFull.value) {
-    kind.value = canRank.value ? 'rank' : 'stats'
-  }
 })
 </script>
 

@@ -9,6 +9,10 @@ from .db import get_db
 from .permissions import capabilities_for, get_user_scope
 
 
+def can_view_exam_total(capabilities: dict, exam: dict) -> bool:
+    return capabilities["view_total"] and exam["subjects_complete"]
+
+
 def visible_exams(conn, user: dict, scope: dict, exam_pid: UUID | None = None):
     caps = capabilities_for(user)
     if not any(caps[key] for key in ("create_exam", "enter_scores", "can_report_class", "can_rank", "export")):

@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from ..audit import write_audit
 from ..auth import current_user
 from ..db import get_db
-from ..exam_access import visible_exam, visible_exams
+from ..exam_access import can_view_exam_total, visible_exam, visible_exams
 from ..permissions import (
     assert_class_allowed,
     capabilities_for,
@@ -236,7 +236,7 @@ def exam_students(
     )
     caps = capabilities_for(user)
     params["show_subject"] = caps["view_subject"] or caps["enter_scores"]
-    params["show_total"] = caps["view_total"] and exam["subjects_complete"]
+    params["show_total"] = can_view_exam_total(caps, exam)
     return conn.execute(
         f"""
         SELECT st.public_id, st.student_no, st.name, c.name AS class,

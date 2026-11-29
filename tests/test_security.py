@@ -413,6 +413,8 @@ class PostgresSecurity(unittest.TestCase):
             self.assertEqual(self.client.get(f"/api/exams/{selected}/overview", params={"class_pid": self.classes[1]}).status_code, 403)
 
     def test_scoped_aggregates(self):
+        self.conn.execute("UPDATE users SET permissions = permissions || '{\"rank\":true,\"rank_grade\":true,\"rank_class\":true}' WHERE username = 'scoped'")
+        self.conn.commit()
         self.as_user("scoped")
         url = f"/api/exams/{self.exams[0]}"
         data = self.client.get(url + '/overview').json()
@@ -420,18 +422,38 @@ class PostgresSecurity(unittest.TestCase):
         self.assertEqual(data['students'], 1)
         self.assertEqual(data['subjects'][0]['avg'], 0)
         self.assertEqual(data['absentees'], [])
+        self.assertIsNone(data['total'])
+        self.assertIsNone(data['full_total'])
+        self.assertIsNone(data['classes'][0]['complete'])
+        self.assertIsNone(data['classes'][0]['total_rank'])
+        self.assertEqual(data['analytics']['critical']['total'], [])
         self.assertIsNone(data['subjects'][0]['above_avg_rate'])
         for line in data['analytics']['cutoffs']['lines']:
             self.assertEqual([row['class'] for row in line['classes']], ['A'])
+            self.assertIsNone(line['total'])
+            self.assertIsNone(line['classes'][0]['eligible'])
             self.assertIsNone(line['classes'][0]['contribution_rate'])
         stats = self.client.get(url + '/stats').json()
         self.assertEqual(stats['grade']['subject_avg'], {'=样例科目':0.0})
+        self.assertIsNone(stats['full_total'])
+        self.assertIsNone(stats['grade']['total_avg'])
+        self.assertIsNone(self.client.get(url + '/students').json()[0]['total_score'])
+        for path in ('/rankings/total', f'/rankings/classes/{self.classes[0]}/total', '/export.xlsx', '/export.xlsx?kind=full'):
+            self.assertEqual(self.client.get(url + path).status_code, 403)
+        self.assertEqual(self.client.get(url + f'/rankings/subjects/{self.subjects[0]}').status_code, 200)
+        response = self.client.get(url + '/export.xlsx', params={'kind': 'stats'})
+        response.raise_for_status()
+        workbook = openpyxl.load_workbook(io.BytesIO(response.content), read_only=True)
+        self.assertIsNone(workbook['年级统计']['B4'].value)
+        self.assertNotIn('历史', [cell[0] for cell in workbook['年级统计'].values])
+        workbook.close()
         self.as_user("reader")
         local = self.client.get(url + '/overview', params={'class_pid':self.classes[0]}).json()
         self.assertEqual(local['advantages']['z_scores'], {})
         self.assertIsNone(local['analytics']['rank_bands'])
         ranks = self.client.get(url + f'/rankings/classes/{self.classes[0]}/total').json()
         self.assertIsNone(ranks[0]['grade_rank'])
+        self.assertEqual(ranks[0]['value'], 80)
 
     def test_scores_and_workbooks(self):
         self.as_user("root-fixture")
