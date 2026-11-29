@@ -3,7 +3,7 @@
 import json
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Body, Depends, HTTPException
 
 from ..admin_accounts import management_actor, require_active_administrator, security_log, verify_operator
 from ..audit import write_audit
@@ -117,13 +117,13 @@ def _assert_scope_grantable(
             raise HTTPException(status_code=403, detail="不能授予超出自身的科目范围")
 
 
-def _check_target(conn, actor, actor_scope, target, *, reset=False, allow_admin=False) -> bool:
+def _check_target(conn, actor, actor_scope, target, *, reset=False) -> bool:
     if actor["id"] == target["id"]:
         if reset:
             raise HTTPException(403, "请在个人设置中验证原密码并改密")
         return False
     target = {**target, **effective_roles(conn, target)}
-    if allow_admin and is_admin(actor) and is_admin(target):
+    if is_admin(actor) and is_admin(target):
         return True
     if is_admin(target) or not _grantable_caps(target) < _grantable_caps(actor):
         raise HTTPException(403, "只能管理权限低于自己的账号")
@@ -272,13 +272,7 @@ def create_user(
     return detail
 
 
-@router.patch("/{user_pid}")
-def update_user(
-    user_pid: UUID,
-    body: UserUpdate,
-    conn=Depends(get_db),
-    actor=Depends(require_capability("manage_users")),
-):
+def _update_user(conn, actor, user_pid: UUID, body: UserUpdate, *, default_action="user.update"):
     actor = management_actor(conn, actor["id"], "manage_users")
     actor_scope = load_scope(conn, actor)
     target = conn.execute(
@@ -290,7 +284,7 @@ def update_user(
         raise HTTPException(status_code=404, detail="用户不存在")
 
     reset = body.password is not None
-    admin_change = _check_target(conn, actor, actor_scope, target, reset=reset, allow_admin=True)
+    admin_change = _check_target(conn, actor, actor_scope, target, reset=reset)
 
     if target["id"] == actor["id"]:
         if (
@@ -308,7 +302,7 @@ def update_user(
         roles = _resolve_roles(conn, body.role_codes)
         _assert_roles_grantable(actor, roles)
         admin_change = admin_change or any(role["code"] == "admin" for role in roles)
-    action = "user.password_reset" if reset else "user.admin_update" if admin_change else "user.update"
+    action = "user.password_reset" if reset else "user.admin_update" if admin_change else default_action
     if reset or admin_change:
         verify_operator(actor, body.confirm_password, action, target["id"])
 
@@ -374,6 +368,8 @@ def update_user(
         require_active_administrator(conn)
 
     payload = body.model_dump(exclude_none=True, exclude={"password", "confirm_password"})
+    if default_action == "user.disable":
+        payload["username"] = target["username"]
     if admin_change:
         payload["administrator"] = True
     write_audit(
@@ -391,35 +387,21 @@ def update_user(
     return detail
 
 
+@router.patch("/{user_pid}")
+def update_user(user_pid: UUID, body: UserUpdate, conn=Depends(get_db),
+                actor=Depends(require_capability("manage_users"))):
+    return _update_user(conn, actor, user_pid, body)
+
+
 @router.delete("/{user_pid}")
 def disable_user(
     user_pid: UUID,
+    confirm_password: str | None = Body(default=None, embed=True, max_length=1024),
     conn=Depends(get_db),
     actor=Depends(require_capability("manage_users")),
 ):
-    actor = management_actor(conn, actor["id"], "manage_users")
-    actor_scope = load_scope(conn, actor)
-    target = conn.execute(
-        "SELECT id, username, role, permissions FROM users WHERE public_id = %s FOR UPDATE", (user_pid,)
-    ).fetchone()
-    if target is None:
-        raise HTTPException(status_code=404, detail="用户不存在")
-    if target["id"] == actor["id"]:
-        raise HTTPException(status_code=400, detail="不能禁用自己的账号")
-    _check_target(conn, actor, actor_scope, target)
-
-    conn.execute(
-        "UPDATE users SET status = 'disabled', token_version = token_version + 1 WHERE id = %s",
-        (target["id"],),
-    )
-    write_audit(
-        conn,
-        actor=actor["username"],
-        action="user.disable",
-        table_name="users",
-        record_id=str(target["id"]),
-        new_value={"username": target["username"], "status": "disabled"},
-    )
+    _update_user(conn, actor, user_pid, UserUpdate(status="disabled", confirm_password=confirm_password),
+                 default_action="user.disable")
     return {"ok": True, "message": "用户已禁用"}
 
 

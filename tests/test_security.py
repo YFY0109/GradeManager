@@ -479,7 +479,8 @@ class PostgresSecurity(unittest.TestCase):
         target = f"/api/users/{response.json()['public_id']}"
         self.assertEqual(self.client.delete(target).status_code, 403)
         self.assertEqual(self.client.patch(target, json={"status": "disabled", "confirm_password": "wrong"}).status_code, 403)
-        self.assertEqual(self.client.patch(target, json={"status": "disabled", "confirm_password": PASSWORD}).json()["status"], "disabled")
+        self.assertTrue(self.client.request("DELETE", target, json={"confirm_password": PASSWORD}).raise_for_status().json()["ok"])
+        self.assertEqual(self.conn.execute("SELECT status FROM users WHERE username='second-admin'").fetchone()["status"], "disabled")
         self.assertEqual(self.client.patch(target, json={"status": "active", "password": "new temporary secret",
                                                         "confirm_password": PASSWORD}).json()["must_change_password"], True)
         rows = self.conn.execute("SELECT action, new_value FROM audit_logs ORDER BY id").fetchall()
@@ -487,6 +488,8 @@ class PostgresSecurity(unittest.TestCase):
         for row in rows:
             self.assertNotIn("confirm_password", row["new_value"])
             self.assertNotIn("password", row["new_value"])
+        self.client.delete(f"/api/users/{self.users['reader']['public_id']}").raise_for_status()
+        self.assertEqual(self.conn.execute("SELECT action FROM audit_logs ORDER BY id DESC LIMIT 1").fetchone()["action"], "user.disable")
 
     def test_bootstrap_and_break_glass(self):
         password = "temporary credential for synthetic recovery"
