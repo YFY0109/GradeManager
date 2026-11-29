@@ -1,13 +1,14 @@
 """GradeManager API 入口。"""
 
 from contextlib import asynccontextmanager
-from urllib.parse import urlparse
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from .db import create_pool
+from .config import DEVELOPMENT
+from .request_security import RequestSecurity
 
 from .routers import (
     audit,
@@ -32,6 +33,9 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     lifespan=lifespan,
+    docs_url="/docs" if DEVELOPMENT else None,
+    redoc_url="/redoc" if DEVELOPMENT else None,
+    openapi_url="/openapi.json" if DEVELOPMENT else None,
     title="GradeManager API",
     description="成绩管理系统后端 API",
     version="0.5.0",
@@ -46,23 +50,7 @@ async def invalid_request(_request: Request, error: RequestValidationError):
     ]})
 
 
-@app.middleware("http")
-async def csrf_origin_guard(request: Request, call_next):
-    """Cookie 会话的跨站请求防护：非 GET 请求校验 Origin/Referer 与 Host 同源。"""
-    if request.method not in ("GET", "HEAD", "OPTIONS"):
-        origin = request.headers.get("origin") or request.headers.get("referer")
-        if origin:
-            parsed = urlparse(origin)
-            host_name = request.headers.get("host", "").split(":")[0]
-            if (
-                parsed.hostname
-                and parsed.hostname != host_name
-                and parsed.hostname not in ("localhost", "127.0.0.1")
-            ):
-                return JSONResponse(
-                    {"detail": "跨站请求被拒绝"}, status_code=403
-                )
-    return await call_next(request)
+app.add_middleware(RequestSecurity)
 
 
 app.include_router(auth.router)

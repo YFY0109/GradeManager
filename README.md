@@ -35,10 +35,10 @@ uv run python scripts/db_exec.py db/004_roles.sql
 read -r -s -p '管理员密码：' ADMIN_PASSWORD
 ADMIN_PASSWORD="$ADMIN_PASSWORD" uv run python scripts/init_admin.py admin
 unset ADMIN_PASSWORD
-uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
+GM_ENV=development uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-proxy-headers
 ```
 
-后端启动后，可在 <http://127.0.0.1:8000/docs> 查看 API。
+仅开发模式允许本机 HTTP 和 <http://127.0.0.1:8000/docs>。生产环境默认要求 HTTPS 并关闭 API 文档。
 
 ### 3. 启动前端
 

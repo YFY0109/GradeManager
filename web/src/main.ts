@@ -31,4 +31,8 @@ onUnauthorized(() => {
   }
 })
 
-app.mount('#app')
+if (window.isSecureContext) {
+  app.mount('#app')
+} else {
+  document.getElementById('app')!.textContent = '请使用学校提供的 HTTPS 地址访问成绩系统。'
+}

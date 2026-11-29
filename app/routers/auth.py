@@ -19,17 +19,10 @@ from ..auth import (
 from ..db import get_db
 from ..permissions import capabilities_for, load_scope
 from ..schemas import ChangePasswordIn, LoginIn
+from ..config import DEVELOPMENT
+from ..request_security import client_ip, is_https
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
-
-
-def _client_ip(request: Request) -> str | None:
-    return request.client.host if request.client else None
-
-
-def _is_https(request: Request) -> bool:
-    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
-    return proto == "https"
 
 
 @router.post("/login")
@@ -37,7 +30,7 @@ def login(
     body: LoginIn, request: Request, response: Response, conn=Depends(get_db)
 ):
     now = dt.datetime.now(dt.timezone.utc)
-    ip = _client_ip(request)
+    ip = client_ip(request)
     row = conn.execute(
         """
         SELECT id, username, password_hash, role, status, token_version,
@@ -101,7 +94,7 @@ def login(
         token,
         max_age=JWT_EXPIRE_MINUTES * 60,
         httponly=True,
-        secure=_is_https(request),
+        secure=not DEVELOPMENT or is_https(request),
         samesite="lax",
         path="/",
     )
