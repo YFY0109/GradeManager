@@ -80,8 +80,9 @@ def validate_password(password: str) -> None:
         raise ValueError(f"密码至少 {MIN_PASSWORD_LENGTH} 位")
 
 
-def create_token(user_id: int, username: str, role: str, token_version: int) -> str:
+def create_token(user_id: int, username: str, role: str, token_version: int, *, ttl_minutes: int | None = None) -> str:
     now = dt.datetime.now(dt.timezone.utc)
+    lifetime = JWT_EXPIRE_MINUTES if ttl_minutes is None else ttl_minutes
     payload = {
         "sub": username,
         "uid": user_id,
@@ -89,7 +90,7 @@ def create_token(user_id: int, username: str, role: str, token_version: int) -> 
         "ver": token_version,
         "iat": now,
         "jti": secrets.token_urlsafe(24),
-        "exp": now + dt.timedelta(minutes=JWT_EXPIRE_MINUTES),
+        "exp": now + dt.timedelta(minutes=lifetime),
     }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALG)
 

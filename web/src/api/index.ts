@@ -22,10 +22,11 @@ import type {
 } from '../types'
 
 export const authApi = {
-  login: (username: string, password: string) =>
+  login: (username: string, password: string, sharedDevice = false) =>
     http.post<{ role: string | null; must_change_password: boolean }>('/auth/login', {
       username,
       password,
+      shared_device: sharedDevice,
     }),
   logout: () => http.post('/auth/logout'),
   me: () => http.get<User>('/auth/me'),

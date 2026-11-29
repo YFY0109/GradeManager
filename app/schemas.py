@@ -12,6 +12,10 @@ class LoginIn(BaseModel):
     password: str = Field(min_length=1, max_length=1024)
 
 
+class BrowserLoginIn(LoginIn):
+    shared_device: bool = False
+
+
 class ChangePasswordIn(BaseModel):
     old_password: str = Field(min_length=1, max_length=1024)
     new_password: str = Field(min_length=8, max_length=1024)

@@ -22,6 +22,9 @@
             autocomplete="current-password"
           />
         </el-form-item>
+        <el-form-item>
+          <el-checkbox v-model="sharedDevice">公共设备（会话最多 30 分钟）</el-checkbox>
+        </el-form-item>
         <el-button
           type="primary"
           size="large"
@@ -50,6 +53,7 @@ const route = useRoute()
 
 const username = ref('')
 const password = ref('')
+const sharedDevice = ref(false)
 
 async function submit() {
   if (auth.loading) return
@@ -58,7 +62,7 @@ async function submit() {
     return
   }
   try {
-    await auth.login(username.value.trim(), password.value)
+    await auth.login(username.value.trim(), password.value, sharedDevice.value)
     const redirect = (route.query.redirect as string) || '/dashboard'
     router.push(redirect)
   } catch (error: unknown) {

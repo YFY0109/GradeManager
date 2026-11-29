@@ -298,6 +298,16 @@ class PostgresSecurity(unittest.TestCase):
             self.assertEqual(limited.status_code, 429)
             self.assertIn("retry-after", limited.headers)
 
+    def test_shared_device_cookie_and_jwt_use_the_shorter_lifetime(self):
+        for configured, chosen in ((240, 30), (15, 15)):
+            with patch("app.routers.auth.JWT_EXPIRE_MINUTES", configured):
+                login = self.client.post("/api/auth/login", headers={"Origin": ORIGIN}, json={
+                    "username": "reader", "password": PASSWORD, "shared_device": True,
+                }).raise_for_status()
+            token = auth.decode_token(self.client.cookies.get(auth.COOKIE_NAME))
+            self.assertEqual(token["exp"] - token["iat"], chosen * 60)
+            self.assertIn(f"Max-Age={chosen * 60}", login.headers["set-cookie"])
+
     def test_login_failure_counts_survive_other_accounts_and_sources(self):
         other = TestClient(app, base_url=ORIGIN, client=("198.51.100.3", 40100))
         self.addCleanup(other.close)

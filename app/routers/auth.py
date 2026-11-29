@@ -26,9 +26,10 @@ from ..login_audit import LoginFailure, write_login_failures
 from ..login_limits import account_backoff
 from ..permissions import capabilities_for, load_scope
 from ..request_security import client_ip, is_https
-from ..schemas import ChangePasswordIn, LoginIn
+from ..schemas import BrowserLoginIn, ChangePasswordIn, LoginIn
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+SHARED_DEVICE_MINUTES = 30
 
 
 def _record_login_failure(request, conn, row, key: bytes, ip: str, *, throttled=False, verified=False):
@@ -42,7 +43,7 @@ def _record_login_failure(request, conn, row, key: bytes, ip: str, *, throttled=
     conn.commit()
 
 
-def _authenticate(body: LoginIn, request: Request, conn):
+def _authenticate(body: LoginIn, request: Request, conn, *, ttl_minutes: int | None = None):
     now = dt.datetime.now(dt.timezone.utc)
     ip = client_ip(request)
     row = conn.execute(
@@ -90,18 +91,19 @@ def _authenticate(body: LoginIn, request: Request, conn):
         new_value={"ip": ip},
     )
     token = create_token(
-        row["id"], row["username"], row["role"], row["token_version"]
+        row["id"], row["username"], row["role"], row["token_version"], ttl_minutes=ttl_minutes,
     )
     return row, token
 
 
 @router.post("/login")
-def login(body: LoginIn, request: Request, response: Response, conn=Depends(get_db)):
-    row, token = _authenticate(body, request, conn)
+def login(body: BrowserLoginIn, request: Request, response: Response, conn=Depends(get_db)):
+    ttl = min(JWT_EXPIRE_MINUTES, SHARED_DEVICE_MINUTES) if body.shared_device else JWT_EXPIRE_MINUTES
+    row, token = _authenticate(body, request, conn, ttl_minutes=ttl)
     response.set_cookie(
         COOKIE_NAME,
         token,
-        max_age=JWT_EXPIRE_MINUTES * 60,
+        max_age=ttl * 60,
         httponly=True,
         secure=not DEVELOPMENT or is_https(request),
         samesite="lax",

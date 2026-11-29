@@ -29,10 +29,10 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
-  async function login(username: string, password: string) {
+  async function login(username: string, password: string, sharedDevice = false) {
     loading.value = true
     try {
-      await authApi.login(username, password)
+      await authApi.login(username, password, sharedDevice)
       await fetchMe()
     } finally {
       loading.value = false
