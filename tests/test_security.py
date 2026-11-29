@@ -363,7 +363,34 @@ class PostgresSecurity(unittest.TestCase):
         self.conn.commit()
         self.as_user("reader")
         limited = self.client.get(path, params={"include_context": True}).raise_for_status().json()
-        self.assertEqual(limited["items"], raw)
+        self.assertEqual(limited["items"], [row for row in raw if row["id"] != raw[2]["id"]])
+
+    def test_score_audit_filters_class_subject_and_draft_before_pagination(self):
+        self.conn.execute("""
+            UPDATE users SET permissions = '{"view_audit":true}' WHERE username = 'writer';
+            INSERT INTO audit_logs(actor, action, table_name, record_id, old_value, new_value) VALUES
+                ('fixture', 'score.update', 'scores', 'exam=1;student=1;subject=1', '{"score":0}', NULL),
+                ('fixture', 'score.create', 'scores', NULL, NULL, '{"exam_id":1,"student_id":1,"subject_id":1,"score":10}'),
+                ('fixture', 'score.create', 'scores', 'exam=1;student=2;subject=1', NULL, '{"score":99}'),
+                ('fixture', 'score.create', 'scores', 'exam=1;student=1;subject=2', NULL, '{"score":98}'),
+                ('fixture', 'score.update', 'scores', 'exam=1;student=1;subject=1', '{"student_id":2,"score":97}', NULL),
+                ('fixture', 'score.create', 'scores', NULL, NULL, '{"exam_id":"999999999999","student_id":1,"subject_id":1,"score":96}'),
+                ('fixture', 'score.create', 'scores', 'exam=2;student=1;subject=1', NULL, '{"score":95}');
+            UPDATE users SET permissions = permissions || '{"enter_scores":false}' WHERE username = 'writer';
+        """)
+        self.conn.commit()
+        self.as_user("writer")
+        for path in ("/api/audit-logs", "/api/audit-logs/scores"):
+            page = self.client.get(path, params={"limit": 1, "offset": 1}).raise_for_status().json()
+            self.assertEqual(page["total"], 2)
+            self.assertEqual([row["old_value"] for row in page["items"]], [{"score": 0}])
+        history = "/api/audit-logs/scores"
+        outside = self.client.get(history, params={"student_pid": self.students[1]}).raise_for_status().json()
+        self.assertEqual(outside["total"], 0)
+        inside = self.client.get(history, params={"exam_pid": self.exams[0]}).raise_for_status().json()
+        self.assertEqual(inside["total"], 2)
+        self.as_user("root-fixture")
+        self.assertEqual(self.client.get(history).raise_for_status().json()["total"], 7)
 
     def test_reset_hierarchy_and_forced_change(self):
         self.as_user("manager")

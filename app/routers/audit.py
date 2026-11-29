@@ -9,7 +9,7 @@ from psycopg.types.json import Jsonb
 
 from ..auth import current_user
 from ..db import get_db
-from ..permissions import load_scope, require_capability
+from ..permissions import capabilities_for, load_scope, require_capability
 
 router = APIRouter(
     prefix="/api/audit-logs",
@@ -22,9 +22,44 @@ router = APIRouter(
 )
 
 _LIST_FIELDS = (
-    "id, actor, action, table_name, record_id, old_value, new_value, created_at"
+    "a.id, a.actor, a.action, a.table_name, a.record_id, a.old_value, a.new_value, a.created_at"
 )
 _SCORE_KEY = re.compile(r"exam=(?P<exam_id>[0-9]+);student=(?P<student_id>[0-9]+);subject=(?P<subject_id>[0-9]+)")
+_SCORE_EVENT = "(a.table_name = 'scores' OR starts_with(a.action, 'score.'))"
+
+
+def _score_reference(field: str, position: int) -> str:
+    # 支持存量记录只有复合键或只有载荷 ID。多个来源存在时必须一致。
+    return f"""
+        (SELECT CASE WHEN min(value) = max(value) AND min(value) ~ '^[0-9]{{1,10}}$'
+                     THEN min(value)::bigint END
+         FROM unnest(ARRAY[stored_key.parts[{position}], a.old_value->>'{field}', a.new_value->>'{field}']) AS ids(value)
+        ) AS {field}
+    """
+
+
+_SCORE_REFERENCES = f"""
+    LEFT JOIN LATERAL (
+        SELECT regexp_match(a.record_id, '^exam=([0-9]+);student=([0-9]+);subject=([0-9]+)$') AS parts
+    ) stored_key ON {_SCORE_EVENT}
+    LEFT JOIN LATERAL (
+        SELECT {_score_reference('exam_id', 1)}, {_score_reference('student_id', 2)}, {_score_reference('subject_id', 3)}
+    ) score_ref ON {_SCORE_EVENT}
+"""
+
+_SCOPED_SCORES = f"""
+    (NOT {_SCORE_EVENT} OR EXISTS (
+        SELECT 1 FROM students st
+        JOIN exam_subjects es ON es.exam_id = score_ref.exam_id AND es.subject_id = score_ref.subject_id
+        JOIN exams e ON e.id = es.exam_id
+        WHERE st.id = score_ref.student_id
+          AND (a.old_value IS NULL OR jsonb_typeof(a.old_value) IN ('object', 'null'))
+          AND (a.new_value IS NULL OR jsonb_typeof(a.new_value) IN ('object', 'null'))
+          AND (%(class_ids)s::int[] IS NULL OR st.class_id = ANY(%(class_ids)s))
+          AND (%(subject_ids)s::int[] IS NULL OR es.subject_id = ANY(%(subject_ids)s))
+          AND (e.status = 'published' OR (e.status = 'draft' AND %(allow_drafts)s))
+    ))
+"""
 
 
 def _internal_id(value) -> int | None:
@@ -67,11 +102,7 @@ def _reference_keys(row: dict) -> dict:
     return {}
 
 
-def _attach_context(conn, rows: list[dict], user: dict) -> None:
-    # 审计权限本身不扩大班级或科目数据范围。
-    scope = load_scope(conn, user)
-    if not (scope["all_classes"] and scope["all_subjects"]):
-        return
+def _attach_context(conn, rows: list[dict]) -> None:
     keys = []
     for row in rows:
         refs = _reference_keys(row)
@@ -84,8 +115,8 @@ def _attach_context(conn, rows: list[dict], user: dict) -> None:
         for row in conn.execute(
             """
             SELECT refs.log_id, jsonb_strip_nulls(jsonb_build_object(
-                'exam', e.name, 'student', st.name, 'class', c.name,
-                'subject', s.name, 'username', u.username
+                'exam', e.name, 'student', st.name, 'class', COALESCE(student_class.name, export_class.name),
+                'subject', COALESCE(score_subject.name, export_subject.name), 'username', u.username
             )) AS context
             FROM jsonb_to_recordset(%s) AS refs(
                 log_id bigint, exam_id int, student_id int, subject_id int,
@@ -93,8 +124,10 @@ def _attach_context(conn, rows: list[dict], user: dict) -> None:
             )
             LEFT JOIN exams e ON e.id = refs.exam_id
             LEFT JOIN students st ON st.id = refs.student_id
-            LEFT JOIN classes c ON c.id = st.class_id OR c.public_id = refs.class_pid
-            LEFT JOIN subjects s ON s.id = refs.subject_id OR s.public_id = refs.subject_pid
+            LEFT JOIN classes student_class ON student_class.id = st.class_id
+            LEFT JOIN classes export_class ON export_class.public_id = refs.class_pid
+            LEFT JOIN subjects score_subject ON score_subject.id = refs.subject_id
+            LEFT JOIN subjects export_subject ON export_subject.public_id = refs.subject_pid
             LEFT JOIN users u ON u.id = refs.user_id
             """, (Jsonb(keys),),
         )
@@ -102,6 +135,30 @@ def _attach_context(conn, rows: list[dict], user: dict) -> None:
     for row in rows:
         if context := contexts.get(row["id"]):
             row["context"] = context
+
+
+def _audit_page(conn, user, clauses, params, limit, offset, *, score_references=False, include_context=False):
+    scope = load_scope(conn, user)
+    unrestricted = scope["all_classes"] and scope["all_subjects"]
+    if not unrestricted:
+        caps = capabilities_for(user)
+        params.update(
+            class_ids=None if scope["all_classes"] else scope["class_ids"],
+            subject_ids=None if scope["all_subjects"] else scope["subject_ids"],
+            allow_drafts=caps["enter_scores"] or caps["create_exam"],
+        )
+        clauses.append(_SCOPED_SCORES)
+    joins = _SCORE_REFERENCES if score_references or not unrestricted else ""
+    where = "WHERE " + " AND ".join(clauses) if clauses else ""
+    source = f"FROM audit_logs a {joins} {where}"
+    total = conn.execute(f"SELECT count(*) AS n {source}", params).fetchone()["n"]
+    rows = conn.execute(
+        f"SELECT {_LIST_FIELDS} {source} ORDER BY a.id DESC LIMIT %(limit)s OFFSET %(offset)s",
+        {**params, "limit": limit, "offset": offset},
+    ).fetchall()
+    if include_context and unrestricted:
+        _attach_context(conn, rows)
+    return {"total": total, "limit": limit, "offset": offset, "items": rows}
 
 
 @router.get("")
@@ -120,38 +177,21 @@ def list_audit_logs(
     clauses: list[str] = []
     params: dict = {}
     if action:
-        clauses.append("action = %(action)s")
+        clauses.append("a.action = %(action)s")
         params["action"] = action
     if actor:
-        clauses.append("actor = %(actor)s")
+        clauses.append("a.actor = %(actor)s")
         params["actor"] = actor
     if table_name:
-        clauses.append("table_name = %(table_name)s")
+        clauses.append("a.table_name = %(table_name)s")
         params["table_name"] = table_name
     if date_from:
-        clauses.append("created_at >= %(date_from)s")
+        clauses.append("a.created_at >= %(date_from)s")
         params["date_from"] = date_from
     if date_to:
-        clauses.append("created_at < (%(date_to)s::date + 1)")
+        clauses.append("a.created_at < (%(date_to)s::date + 1)")
         params["date_to"] = date_to
-    where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-
-    total = conn.execute(
-        f"SELECT count(*) AS n FROM audit_logs {where}", params
-    ).fetchone()["n"]
-    rows = conn.execute(
-        f"""
-        SELECT {_LIST_FIELDS}
-        FROM audit_logs
-        {where}
-        ORDER BY id DESC
-        LIMIT %(limit)s OFFSET %(offset)s
-        """,
-        {**params, "limit": limit, "offset": offset},
-    ).fetchall()
-    if include_context and rows:
-        _attach_context(conn, rows, user)
-    return {"total": total, "limit": limit, "offset": offset, "items": rows}
+    return _audit_page(conn, user, clauses, params, limit, offset, include_context=include_context)
 
 
 @router.get("/scores")
@@ -161,11 +201,11 @@ def score_history(
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
     conn=Depends(get_db),
-    _user=Depends(require_capability("view_audit")),
+    user=Depends(require_capability("view_audit")),
 ):
     """成绩变更历史（按考试/学生筛选）。"""
-    clauses = ["action IN ('score.create', 'score.update')"]
-    params: dict = {"limit": limit, "offset": offset}
+    clauses = ["a.action IN ('score.create', 'score.update')"]
+    params: dict = {}
 
     if exam_pid:
         exam = conn.execute(
@@ -173,9 +213,7 @@ def score_history(
         ).fetchone()
         if exam is None:
             raise HTTPException(status_code=404, detail="考试不存在")
-        clauses.append(
-            "COALESCE((new_value->>'exam_id')::int, (old_value->>'exam_id')::int) = %(exam_id)s"
-        )
+        clauses.append("score_ref.exam_id = %(exam_id)s")
         params["exam_id"] = exam["id"]
     if student_pid:
         student = conn.execute(
@@ -183,23 +221,7 @@ def score_history(
         ).fetchone()
         if student is None:
             raise HTTPException(status_code=404, detail="学生不存在")
-        clauses.append(
-            "COALESCE((new_value->>'student_id')::int, (old_value->>'student_id')::int) = %(student_id)s"
-        )
+        clauses.append("score_ref.student_id = %(student_id)s")
         params["student_id"] = student["id"]
 
-    where = "WHERE " + " AND ".join(clauses)
-    total = conn.execute(
-        f"SELECT count(*) AS n FROM audit_logs {where}", params
-    ).fetchone()["n"]
-    rows = conn.execute(
-        f"""
-        SELECT {_LIST_FIELDS}
-        FROM audit_logs
-        {where}
-        ORDER BY id DESC
-        LIMIT %(limit)s OFFSET %(offset)s
-        """,
-        params,
-    ).fetchall()
-    return {"total": total, "limit": limit, "offset": offset, "items": rows}
+    return _audit_page(conn, user, clauses, params, limit, offset, score_references=bool(params))
