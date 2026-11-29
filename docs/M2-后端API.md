@@ -53,6 +53,7 @@ GET  /api/auth/me
 | GET | /api/exams/{exam_pid}/rankings/subjects/{subject_pid} | 年级单科排名 |
 | GET | /api/exams/{exam_pid}/rankings/classes/{class_pid}/total | 班级总分排名 |
 | GET | /api/exams/{exam_pid}/rankings/classes/{class_pid}/subjects/{subject_pid} | 班级单科排名 |
+| GET | `/api/exams/{exam_pid}/rankings/comparison?reference_exam_pid={reference_exam_pid}` | 两场考试的共同科目名次，按权限返回年排和班排；`class_pid` 可选 |
 | GET | /api/exams/{exam_pid}/stats | 统计（均分/三率/分数段） |
 | GET | /api/exams/{exam_pid}/export.xlsx?kind=full&scope=grade\|classes\|all | 完整成绩表（见导出阶段文档） |
 | GET | /api/exams/{exam_pid}/export.xlsx?kind=grade_rank\|class_rank\|stats | 排名 / 统计导出 |

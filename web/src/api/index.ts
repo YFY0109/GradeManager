@@ -2,6 +2,7 @@ import { http } from './client'
 import type {
   AuditLog,
   ClassItem,
+  ComparisonRankRow,
   Exam,
   ExamCreateInput,
   ExamDetail,
@@ -57,6 +58,11 @@ export const examApi = {
     const item = subjectPid ? `/subjects/${subjectPid}` : '/total'
     return http.get<RankRow[]>(`/exams/${examPid}/rankings${scope}${item}`, { signal })
   },
+  comparisonRanks: (examPid: string, referenceExamPid: string, classPid?: string, signal?: AbortSignal) =>
+    http.get<{ current: ComparisonRankRow[]; reference: ComparisonRankRow[] }>(
+      `/exams/${examPid}/rankings/comparison`,
+      { params: { reference_exam_pid: referenceExamPid, class_pid: classPid }, signal },
+    ),
   stats: (examPid: string) => http.get<Stats>(`/exams/${examPid}/stats`),
   exportFile: (
     examPid: string,

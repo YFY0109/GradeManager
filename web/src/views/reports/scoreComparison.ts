@@ -1,6 +1,7 @@
 import type { ExamSubject, Student } from '../../types'
 
 export const TOTAL_RANK_ITEM = 'total'
+export const COMMON_RANK_ITEM = 'common'
 
 export interface RankedStudent extends Student {
   ranks: Partial<Record<string, number>>
@@ -66,7 +67,7 @@ export function comparisonOptions(
     if (total?.comparePoints) {
       items.unshift(total)
     } else if (visibleCommon.length > 1) {
-      items.unshift(makeItem('common', '共同科目合计', visibleCommon))
+      items.unshift(makeItem(COMMON_RANK_ITEM, '共同科目合计', visibleCommon, COMMON_RANK_ITEM))
     }
   }
 

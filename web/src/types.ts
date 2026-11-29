@@ -84,6 +84,12 @@ export interface RankRow {
   tied_count: number
 }
 
+export interface ComparisonRankRow {
+  student_public_id: string
+  grade_rank: number | null
+  class_rank: number | null
+}
+
 export interface RateRow {
   participants: number
   excellent: number

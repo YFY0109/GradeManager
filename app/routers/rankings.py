@@ -154,6 +154,92 @@ def _scope_class_ids(scope: dict) -> list[int] | None:
     return None if scope["all_classes"] else scope["class_ids"]
 
 
+@router.get("/exams/{exam_pid}/rankings/comparison")
+def common_subject_ranks(
+    exam_pid: UUID,
+    reference_exam_pid: UUID,
+    class_pid: UUID | None = None,
+    conn=Depends(get_db),
+    user=Depends(current_user),
+    scope=Depends(get_user_scope),
+):
+    """用同一组共同科目，分别计算两场考试的名次。"""
+    caps = capabilities_for(user)
+    if not caps["view_total"] or not caps["view_subject"]:
+        raise HTTPException(status_code=403, detail="无权限：查看共同科目合计")
+    can_report = caps["can_report_class" if class_pid is not None else "can_report_grade"]
+    show_grade_rank = caps["can_rank_grade"]
+    show_class_rank = class_pid is not None and caps["can_rank_class"]
+    if not can_report or not (show_grade_rank or show_class_rank):
+        raise HTTPException(status_code=403, detail="无权限：查看对比排名")
+    if exam_pid == reference_exam_pid:
+        raise HTTPException(status_code=400, detail="请选择另一场考试")
+
+    class_id = None
+    if class_pid is not None:
+        class_id = _class_id(conn, class_pid)
+        assert_class_allowed(scope, class_id)
+    exam_id = _exam_id(conn, exam_pid)
+    reference_id = _exam_id(conn, reference_exam_pid)
+
+    # 两场考试在同一个查询快照内计算；满分不同时，按等权得分率排序。
+    rows = conn.execute(
+        """
+        WITH common_subjects AS (
+            SELECT a.subject_id, a.full_score AS current_full, b.full_score AS reference_full
+            FROM exam_subjects a JOIN exam_subjects b USING (subject_id)
+            WHERE a.exam_id = %(exam_id)s AND b.exam_id = %(reference_id)s
+              AND (%(subject_ids)s::int[] IS NULL OR a.subject_id = ANY(%(subject_ids)s))
+        ), settings AS (
+            SELECT count(*) AS subject_count,
+                   bool_and(current_full = reference_full) AS same_full_scores,
+                   bool_and(current_full > 0 AND reference_full > 0) AS valid_full_scores
+            FROM common_subjects
+        ), totals AS (
+            SELECT sc.exam_id, sc.student_id, st.class_id,
+                   CASE WHEN settings.same_full_scores THEN SUM(sc.score)
+                        ELSE round(SUM(sc.score / NULLIF(es.full_score, 0)), 12)
+                   END AS value
+            FROM scores sc
+            JOIN common_subjects cs ON cs.subject_id = sc.subject_id
+            JOIN exam_subjects es ON (es.exam_id, es.subject_id) = (sc.exam_id, sc.subject_id)
+            JOIN students st ON st.id = sc.student_id
+            CROSS JOIN settings
+            WHERE sc.exam_id IN (%(exam_id)s, %(reference_id)s) AND sc.score IS NOT NULL
+              AND st.status = 'active' AND settings.subject_count >= 2 AND settings.valid_full_scores
+              AND (%(show_grade_rank)s OR st.class_id = %(class_id)s)
+            GROUP BY sc.exam_id, sc.student_id, st.class_id, settings.same_full_scores, settings.subject_count
+            HAVING count(*) = settings.subject_count
+        ), ranked AS (
+            SELECT *,
+                   CASE WHEN %(show_grade_rank)s THEN
+                        RANK() OVER (PARTITION BY exam_id ORDER BY value DESC) END AS grade_rank,
+                   CASE WHEN %(show_class_rank)s THEN
+                        RANK() OVER (PARTITION BY exam_id, class_id ORDER BY value DESC) END AS class_rank
+            FROM totals
+        )
+        SELECT ranked.exam_id, st.public_id AS student_public_id, ranked.grade_rank, ranked.class_rank
+        FROM ranked JOIN students st ON st.id = ranked.student_id
+        WHERE (%(class_id)s::int IS NULL OR ranked.class_id = %(class_id)s)
+          AND (%(class_ids)s::int[] IS NULL OR ranked.class_id = ANY(%(class_ids)s))
+        """,
+        {
+            "exam_id": exam_id,
+            "reference_id": reference_id,
+            "subject_ids": None if scope["all_subjects"] else scope["subject_ids"],
+            "class_id": class_id,
+            "class_ids": _scope_class_ids(scope),
+            "show_grade_rank": show_grade_rank,
+            "show_class_rank": show_class_rank,
+        },
+    ).fetchall()
+    result = {"current": [], "reference": []}
+    for row in rows:
+        key = "current" if row.pop("exam_id") == exam_id else "reference"
+        result[key].append(row)
+    return result
+
+
 @router.get("/exams/{exam_pid}/rankings/total")
 def grade_total_rank(
     exam_pid: UUID,

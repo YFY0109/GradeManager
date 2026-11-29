@@ -72,6 +72,7 @@
       v-if="compareExam"
       :key="compareExam.public_id"
       v-model:page-size="pageSize"
+      :exam-pid="examPid"
       :current-name="currentExam?.name || '本次考试'"
       :reference-exam="compareExam"
       :class-pid="reportClassPid"

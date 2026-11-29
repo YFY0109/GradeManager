@@ -25,11 +25,14 @@
       <p v-if="!options.sameSubjects || !item.comparePoints" class="muted comparison-note">
         <template v-if="!options.sameSubjects">两场考试科目不同，仅对比共同科目。 </template>
         <template v-if="!item.comparePoints">
-          科目满分不同，以得分率衡量变化。<template v-if="item.currentSubjects.length > 1">合计的得分率为各科得分率的平均值。</template>
+          科目满分不同，按满分换算得分率。<template v-if="item.currentSubjects.length > 1">合计按各科得分率等权计算。</template>
         </template>
       </p>
       <p v-if="item.currentSubjects.length > 1" class="muted comparison-note">
         纳入科目：{{ item.currentSubjects.map((subject) => subject.name).join('、') }}
+      </p>
+      <p v-if="defaultRankField" class="muted comparison-note">
+        两场考试按相同科目分别排名，缺考不参与。默认按{{ defaultRankField.label }}变化排序，上升较多的在前。
       </p>
       <p class="muted comparison-note">分差和得分率差按本次减对比计算，缺考时显示「—」。</p>
       <p v-if="rankError" class="muted comparison-note" role="status">
@@ -37,18 +40,19 @@
       </p>
 
       <div v-if="summary" class="comparison-summary">
+        <strong>{{ summary.label }}</strong>
         <span>可比 {{ summary.comparable }} 人</span>
         <span class="up">进步 {{ summary.improved }}</span>
         <span class="down">退步 {{ summary.declined }}</span>
         <span>持平 {{ summary.flat }}</span>
-        <span>
+        <span v-if="summary.average != null">
           平均变化 {{ formatChange(summary.average) }}{{ summary.unit }}
         </span>
         <span v-if="summary.best && summary.best.change > 0">
-          最大进步 {{ summary.best.name }} {{ formatChange(summary.best.change) }}
+          最大进步 {{ summary.best.name }} {{ formatChange(summary.best.change) }}{{ summary.unit }}
         </span>
         <span v-if="summary.worst && summary.worst.change < 0">
-          最大退步 {{ summary.worst.name }} {{ formatChange(summary.worst.change) }}
+          最大退步 {{ summary.worst.name }} {{ formatChange(summary.worst.change) }}{{ summary.unit }}
         </span>
       </div>
 
@@ -56,6 +60,7 @@
         :key="item.id"
         v-loading="loadingRanks"
         :data="pagedRows"
+        :default-sort="defaultSort"
         row-key="public_id"
         border
         stripe
@@ -72,6 +77,18 @@
           width="80"
           fixed
         />
+        <el-table-column
+          v-for="rank in item.rankItem ? rankFields : []"
+          :key="rank.key"
+          :prop="rank.key"
+          :label="`${rank.label}（对比 → 本次）`"
+          sortable="custom"
+          min-width="175"
+        >
+          <template #default="{ row }">
+            <span :class="changeColor(row.ranks[rank.key]?.change ?? null)">{{ formatRank(row.ranks[rank.key]) }}</span>
+          </template>
+        </el-table-column>
         <el-table-column label="对比成绩 / 满分" width="140">
           <template #default="{ row }">{{ formatScore(row.reference) }}</template>
         </el-table-column>
@@ -91,16 +108,6 @@
             <span :class="changeColor(row.rateChange)">{{ formatChange(row.rateChange) }}</span>
           </template>
         </el-table-column>
-        <el-table-column
-          v-for="rank in item.rankItem ? rankFields : []"
-          :key="rank.key"
-          :prop="rank.key"
-          :label="`${rank.label}（对比 → 本次）`"
-          sortable="custom"
-          min-width="175"
-        >
-          <template #default="{ row }">{{ formatRank(row.ranks[rank.key]) }}</template>
-        </el-table-column>
       </el-table>
 
       <TablePager
@@ -119,8 +126,8 @@
 import { computed, ref, shallowRef, watch } from 'vue'
 import { examApi } from '../../api'
 import TablePager from '../../components/TablePager.vue'
-import type { Exam, ExamSubject, RankRow, Student } from '../../types'
-import { comparisonOptions, comparisonScore, TOTAL_RANK_ITEM } from './scoreComparison'
+import type { ComparisonRankRow, Exam, ExamSubject, Student } from '../../types'
+import { COMMON_RANK_ITEM, comparisonOptions, comparisonScore, TOTAL_RANK_ITEM } from './scoreComparison'
 import type { RankedStudent, RankField } from './scoreComparison'
 
 type Score = ReturnType<typeof comparisonScore>
@@ -129,11 +136,16 @@ interface RankComparison {
   current: number | null
   change: number | null
 }
+interface RankResults {
+  current?: Map<string, ComparisonRankRow>
+  reference: Map<string, ComparisonRankRow>
+}
 type RankKey = RankField['key']
 type SortField = 'pointsChange' | 'rateChange' | RankKey
 type SortOrder = 'ascending' | 'descending'
 
 const props = defineProps<{
+  examPid: string
   currentName: string
   referenceExam: Exam
   classPid?: string
@@ -147,7 +159,7 @@ const props = defineProps<{
 }>()
 
 const reference = shallowRef<{ subjects: ExamSubject[]; students: Map<string, Student> } | null>(null)
-const referenceRanks = shallowRef(new Map<string, RankRow>())
+const rankResults = shallowRef<RankResults | null>(null)
 const loadingReference = ref(false)
 const loadingRanks = ref(false)
 const loadError = ref(false)
@@ -155,7 +167,7 @@ const rankError = ref(false)
 const reload = ref(0)
 const reloadRanks = ref(0)
 const itemId = ref('')
-const sort = ref<{ prop: SortField; order: SortOrder } | null>(null)
+const sort = ref<{ prop: SortField; order: SortOrder | null } | null>(null)
 const page = ref(1)
 const pageSize = defineModel<number>('pageSize', { required: true })
 
@@ -168,7 +180,17 @@ const options = computed(() => comparisonOptions(
 const item = computed(() => options.value.items.find((option) => option.id === itemId.value))
 const rankItem = computed(() => props.rankFields.length ? item.value?.rankItem : undefined)
 const rankClassPid = computed(() =>
-  props.rankFields.some((rank) => rank.key === 'class_rank') ? props.classPid : undefined,
+  rankItem.value === COMMON_RANK_ITEM || props.rankFields.some((rank) => rank.key === 'class_rank')
+    ? props.classPid
+    : undefined,
+)
+const defaultRankField = computed(() => rankItem.value
+  ? props.rankFields.find((rank) => rank.key === 'class_rank') ?? props.rankFields[0]
+  : undefined,
+)
+const defaultSort = computed(() => defaultRankField.value
+  ? { prop: defaultRankField.value.key, order: 'descending' as const }
+  : undefined,
 )
 
 const allRows = computed(() => {
@@ -182,9 +204,13 @@ const allRows = computed(() => {
     const referenceScore = comparisonScore(other.students.get(student.public_id), metric.referenceSubjects, equalWeight)
     const ranks: Partial<Record<RankKey, RankComparison>> = {}
     if (metric.rankItem) {
-      const previousRanks = referenceRanks.value.get(student.public_id)
+      const previousRanks = rankResults.value?.reference.get(student.public_id)
+      const currentRanks = rankResults.value?.current?.get(student.public_id)
       for (const { key } of props.rankFields) {
-        const currentRank = current.score == null ? null : student.ranks[`${metric.rankItem}:${key}`] ?? null
+        const position = metric.rankItem === COMMON_RANK_ITEM
+          ? currentRanks?.[key]
+          : student.ranks[`${metric.rankItem}:${key}`]
+        const currentRank = current.score == null ? null : position ?? null
         const referenceRank = referenceScore.score == null ? null : previousRanks?.[key] ?? null
         ranks[key] = { reference: referenceRank, current: currentRank, change: difference(referenceRank, currentRank) }
       }
@@ -199,8 +225,8 @@ const allRows = computed(() => {
     }
   })
 
-  const order = sort.value
-  if (order) {
+  const order = sort.value ?? defaultSort.value
+  if (order?.order) {
     const value = (row: (typeof rows)[number]) => order.prop === 'pointsChange' || order.prop === 'rateChange'
       ? row[order.prop]
       : row.ranks[order.prop]?.change ?? null
@@ -224,12 +250,10 @@ const pagedRows = computed(() => {
 
 const summary = computed(() => {
   const metric = item.value
-  if (!metric) return null
-  const rows = allRows.value.filter(
-    (row) => row.current.score != null && row.reference.score != null,
-  )
-  const change = (row: (typeof rows)[number]) =>
-    metric.comparePoints ? row.pointsChange : row.rateChange
+  const rank = defaultRankField.value
+  if (!metric || (rank && (!rankResults.value || props.loadingCurrent))) return null
+
+  const measure = metric.comparePoints ? '分差' : '得分率差'
   let improved = 0
   let declined = 0
   let flat = 0
@@ -237,8 +261,8 @@ const summary = computed(() => {
   let counted = 0
   let best: { name: string; change: number } | null = null
   let worst: { name: string; change: number } | null = null
-  for (const row of rows) {
-    const value = change(row)
+  for (const row of allRows.value) {
+    const value = rank ? row.ranks[rank.key]?.change : metric.comparePoints ? row.pointsChange : row.rateChange
     if (value == null) continue
     counted += 1
     total += value
@@ -249,14 +273,15 @@ const summary = computed(() => {
     if (!worst || value < worst.change) worst = { name: row.name, change: value }
   }
   return {
-    comparable: rows.length,
+    label: rank ? `按${rank.label}变化` : `按${measure}`,
+    comparable: counted,
     improved,
     declined,
     flat,
     average: counted ? total / counted : null,
     best,
     worst,
-    unit: metric.comparePoints ? '分' : '个百分点',
+    unit: rank ? '名' : metric.comparePoints ? '分' : '个百分点',
   }
 })
 
@@ -294,7 +319,7 @@ function formatRank(rank?: RankComparison) {
 }
 
 function changeSort({ prop, order }: { prop: SortField; order: SortOrder | null }) {
-  sort.value = order ? { prop, order } : null
+  sort.value = { prop, order }
   page.value = 1
 }
 
@@ -337,9 +362,9 @@ watch(
 )
 
 watch(
-  [() => props.referenceExam.public_id, rankItem, rankClassPid, reloadRanks],
-  async ([examPid, selected, classPid], _, onCleanup) => {
-    referenceRanks.value = new Map()
+  [() => props.examPid, () => props.referenceExam.public_id, rankItem, rankClassPid, reloadRanks],
+  async ([examPid, referenceExamPid, selected, classPid], _, onCleanup) => {
+    rankResults.value = null
     rankError.value = false
     loadingRanks.value = !!selected
     if (!selected) return
@@ -348,13 +373,23 @@ watch(
     const { signal } = controller
     onCleanup(() => controller.abort())
     try {
-      const { data } = await examApi.rankings(examPid, {
-        classPid,
-        subjectPid: selected === TOTAL_RANK_ITEM ? undefined : selected,
-        signal,
-      })
-      if (!signal.aborted) {
-        referenceRanks.value = new Map(data.map((row) => [row.student_public_id, row]))
+      if (selected === COMMON_RANK_ITEM) {
+        const { data } = await examApi.comparisonRanks(examPid, referenceExamPid, classPid, signal)
+        if (!signal.aborted) {
+          rankResults.value = {
+            current: new Map(data.current.map((row) => [row.student_public_id, row])),
+            reference: new Map(data.reference.map((row) => [row.student_public_id, row])),
+          }
+        }
+      } else {
+        const { data } = await examApi.rankings(referenceExamPid, {
+          classPid,
+          subjectPid: selected === TOTAL_RANK_ITEM ? undefined : selected,
+          signal,
+        })
+        if (!signal.aborted) {
+          rankResults.value = { reference: new Map(data.map((row) => [row.student_public_id, row])) }
+        }
       }
     } catch {
       if (!signal.aborted) rankError.value = true
