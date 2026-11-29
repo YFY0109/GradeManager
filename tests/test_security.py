@@ -1,0 +1,293 @@
+"""运行：GM_TEST_DSN=... uv run --group test python -m unittest discover -s tests。
+
+数据库部分只使用当前连接的 pg_temp 命名空间，不加载业务数据。
+"""
+
+import io
+import math
+import os
+import secrets
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from uuid import UUID
+from zipfile import ZipFile
+
+import openpyxl
+import psycopg
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from psycopg.rows import dict_row
+from pydantic import ValidationError
+from starlette.requests import Request
+
+os.environ.setdefault("GM_JWT_SECRET", secrets.token_urlsafe(32))
+
+from app import auth, request_security
+from app.db import get_db
+from app.export_config import FieldConfig, FullTemplate, StatsTemplate
+from app.login_limits import SourceBudget
+from app.main import app
+from app.schemas import ExamCreate, ExamUpdate, LoginIn, ScoreBatch, ScoreItem, UserUpdate
+
+ORIGIN = "https://grade.example.test"
+PASSWORD = "sample password for fixtures"
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def pid(value):
+    return str(UUID(int=value))
+
+
+class SecurityBoundaries(unittest.TestCase):
+    @unittest.skipUnless(os.getenv("GM_TEST_DSN"), "GM_TEST_DSN 未设置")
+    def test_pool_reuses_clean_connections(self):
+        with patch("app.db.DSN", os.environ["GM_TEST_DSN"]), TestClient(app, base_url=ORIGIN):
+            pool = app.state.db_pool
+            with pool.connection() as conn:
+                first = conn.info.backend_pid
+            with self.assertRaises(ValueError), pool.connection() as conn:
+                conn.execute("SELECT 1")
+                raise ValueError("模拟请求中断")
+            with pool.connection() as conn:
+                self.assertEqual(conn.info.backend_pid, first)
+                self.assertEqual(conn.execute("SELECT 1 AS n").fetchone()["n"], 1)
+        self.assertTrue(pool.closed)
+
+    def test_source_budget_is_bounded_and_expires(self):
+        budget = SourceBudget(60, per_source=1, total=2)
+        with patch("app.login_limits.monotonic", return_value=10):
+            self.assertTrue(budget.admit("a"))
+            self.assertFalse(budget.admit("a"))
+            self.assertTrue(budget.admit("b"))
+            self.assertFalse(budget.admit("c"))
+        with patch("app.login_limits.monotonic", return_value=71):
+            self.assertTrue(budget.admit("a"))
+            self.assertEqual(dict(budget.counts), {"a": 1})
+
+    def test_password_work_and_invalid_hash(self):
+        with patch.object(auth, "_ph", wraps=auth._ph) as ph:
+            self.assertFalse(auth.verify_password(None, PASSWORD))
+            ph.verify.assert_called_once()
+            self.assertFalse(auth.verify_password("invalid", PASSWORD))
+        with auth._password_work(), auth._password_work(), self.assertRaises(HTTPException) as exc:
+            auth.verify_password(None, PASSWORD)
+        self.assertEqual(exc.exception.status_code, 429)
+
+    def test_inputs(self):
+        for mark in (math.nan, math.inf, -math.inf):
+            with self.assertRaises(ValidationError):
+                ScoreItem(student_public_id=pid(1), subject_public_id=pid(2), score=mark)
+        item = ScoreItem(student_public_id=pid(1), subject_public_id=pid(2), score=None)
+        with self.assertRaises(ValidationError):
+            ScoreBatch(items=[item] * 5001)
+        for model, fields in [
+            (LoginIn, {"username": "a" * 65, "password": PASSWORD}),
+            (UserUpdate, {"display_name": "a" * 101}), (FieldConfig, {"label": "a" * 101}),
+            (ExamCreate, {"name": "a" * 101}), (ExamUpdate, {"name": "a" * 101}),
+            (FullTemplate, {"title": "{unsupported}"}), (StatsTemplate, {"title": "{"}),
+        ]:
+            with self.subTest(model=model), self.assertRaises(ValidationError):
+                model(**fields)
+
+    def test_proxy_boundary(self):
+        headers = [(b"x-forwarded-for", b"192.0.2.1, 198.51.100.3"), (b"x-forwarded-proto", b"https")]
+        def request(peer):
+            return Request({"type": "http", "scheme": "http", "headers": headers, "client": (peer, 80)})
+        self.assertEqual(request_security.client_ip(request("127.0.0.1")), "198.51.100.3")
+        self.assertTrue(request_security.is_https(request("127.0.0.1")))
+        self.assertEqual(request_security.client_ip(request("192.0.2.9")), "192.0.2.9")
+        self.assertFalse(request_security.is_https(request("192.0.2.9")))
+
+    def test_request_policy_before_database(self):
+        with patch.object(request_security, "DEVELOPMENT", False):
+            client = TestClient(app, base_url=ORIGIN)
+            for path in ("/docs", "/redoc", "/openapi.json"):
+                self.assertEqual(client.get(path).status_code, 404)
+            client.cookies.set("gm_token", "fixture")
+            for headers in ({}, {"Origin": ORIGIN + ":8888"}, {"Referer": "https://other.example.test/"}):
+                result = client.post("/api/auth/logout", headers=headers)
+                self.assertEqual(result.status_code, 403)
+                self.assertEqual(result.headers["cache-control"], "no-store")
+            with patch.object(request_security, "MAX_BODY_BYTES", 8):
+                data = client.post("/api/auth/login", content=iter([b"12345", b"67890"]), headers={"Origin": ORIGIN})
+                self.assertEqual(data.status_code, 413)
+            self.assertEqual(client.get("http://grade.example.test/api/exams").status_code, 403)
+            for header in ("content-security-policy", "strict-transport-security", "x-frame-options", "x-content-type-options", "referrer-policy"):
+                self.assertIn(header, client.get("/health").headers)
+
+
+@unittest.skipUnless(os.getenv("GM_TEST_DSN"), "GM_TEST_DSN 未设置")
+class PostgresSecurity(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.password_hash = auth.hash_password(PASSWORD)
+
+    def setUp(self):
+        self.conn = psycopg.connect(os.environ["GM_TEST_DSN"], row_factory=dict_row)
+        self.addCleanup(self.conn.close)
+        self.conn.execute("SET search_path TO pg_temp, pg_catalog")
+        for name in ("schema.sql", "002_m2_enhancements.sql", "003_m3_auth.sql", "004_roles.sql", "005_finite_scores.sql", "006_revoked_sessions.sql"):
+            ddl = (ROOT / "db" / name).read_text().replace("CREATE TABLE IF NOT EXISTS", "CREATE TEMP TABLE IF NOT EXISTS")
+            self.conn.execute(ddl)
+        self.assertTrue(self.conn.execute("SELECT to_regclass('users') = to_regclass('pg_temp.users') AS isolated").fetchone()["isolated"])
+        self.conn.execute("""
+            INSERT INTO classes(name) VALUES ('A'), ('B');
+            INSERT INTO subjects(name, full_score) VALUES ('=样例科目', 100), ('历史', 100);
+            INSERT INTO students(student_no, name, class_id) VALUES ('001', '=甲', 1), ('002', '其他班学生', 2);
+            INSERT INTO exams(name, exam_type, status) VALUES ('示例/考试', 'midterm', 'published'),
+              ('草稿', 'midterm', 'draft'), ('不可见', 'weekly', 'published');
+            INSERT INTO exam_subjects(exam_id, subject_id, full_score) VALUES (1,1,100), (1,2,100), (2,1,100), (3,2,100);
+            INSERT INTO scores(exam_id, student_id, subject_id, score) VALUES (1,1,1,0), (1,1,2,80),
+              (1,2,1,100), (1,2,2,NULL), (2,1,1,NULL), (3,2,2,100);
+        """)
+        self.users = {}
+        for username, role in (("root-fixture", "admin"), ("reader", "viewer"), ("writer", "teacher"), ("scoped", None), ("manager", None), ("peer", None)):
+            self.users[username] = self.conn.execute(
+                "INSERT INTO users(username, role, password_hash) VALUES (%s,%s,%s) RETURNING id, public_id",
+                (username, role, self.password_hash),
+            ).fetchone()
+        self.conn.execute("INSERT INTO user_classes SELECT id,1 FROM users WHERE role IS DISTINCT FROM 'admin'")
+        self.conn.execute("INSERT INTO user_subjects SELECT id,1 FROM users WHERE role IS DISTINCT FROM 'admin'")
+        self.conn.execute("UPDATE users SET permissions = %s WHERE username = 'scoped'", ('{"report_grade":true,"view_stats":true,"view_total":true,"view_subject":true,"export":true}',))
+        self.conn.execute("UPDATE users SET permissions = %s WHERE username IN ('manager','peer')", ('{"manage_users":true}',))
+        self.exams = self.ids("exams")
+        self.classes = self.ids("classes")
+        self.subjects = self.ids("subjects")
+        self.students = self.ids("students")
+        self.conn.commit()
+
+        def transactional_db():
+            try:
+                yield self.conn
+                self.conn.commit()
+            except BaseException:
+                self.conn.rollback()
+                raise
+
+        app.dependency_overrides[get_db] = transactional_db
+        self.addCleanup(app.dependency_overrides.pop, get_db)
+        self.client = TestClient(app, base_url=ORIGIN, client=("192.0.2.8", 40100))
+        self.addCleanup(self.client.close)
+        self.enterContext(patch("app.request_security.login_attempts", SourceBudget(60, 20, 60)))
+        self.enterContext(patch("app.routers.auth.failure_audits", SourceBudget(300, 1, 10)))
+
+    def ids(self, table):
+        return [str(row["public_id"]) for row in self.conn.execute(f"SELECT public_id FROM {table} ORDER BY id")]
+
+    def as_user(self, name):
+        self.client.headers["Authorization"] = "Bearer " + auth.create_token(self.users[name]["id"], name, "", 0)
+
+    def test_login_budget_cookie_bearer_and_revocation(self):
+        self.conn.execute("UPDATE users SET locked_until=now()+interval '1 hour' WHERE username='reader'")
+        self.conn.commit()
+        for username in ("unknown", "reader"):
+            failure = self.client.post("/api/auth/login", json={"username": username, "password": "wrong"}, headers={"Origin": ORIGIN})
+            self.assertEqual((failure.status_code, failure.json()["detail"]), (401, "用户名或密码错误"))
+        self.assertEqual(self.conn.execute("SELECT count(*) AS n FROM audit_logs").fetchone()["n"], 1)
+        login = self.client.post("/api/auth/login", json={"username":"reader", "password":PASSWORD}, headers={"Origin":ORIGIN})
+        self.assertEqual(login.status_code, 200)
+        self.assertNotIn("access_token", login.json())
+        self.assertIn("Secure", login.headers["set-cookie"])
+        cookie = self.client.cookies.get("gm_token")
+        self.assertEqual(self.client.get("/api/auth/me").status_code, 200)
+        other = self.client.post("/api/auth/token", json={"username":"reader", "password":PASSWORD}, headers={"Origin":ORIGIN})
+        self.assertNotIn("set-cookie", other.headers)
+        self.assertEqual(self.client.post("/api/auth/logout", headers={"Referer":ORIGIN + '/profile'}).status_code, 200)
+        self.assertEqual(self.client.get("/api/auth/me", headers={"Authorization":"Bearer " + cookie}).status_code, 401)
+        self.assertEqual(self.client.get("/api/auth/me", headers={"Authorization":"Bearer " + other.json()['access_token']}).status_code, 200)
+        with patch("app.request_security.login_attempts", SourceBudget(60, 0, 0)):
+            limited = self.client.post("/api/auth/token", json={"username":"reader", "password":PASSWORD})
+            self.assertEqual(limited.status_code, 429)
+            self.assertIn("retry-after", limited.headers)
+
+    def test_reset_hierarchy_and_forced_change(self):
+        self.as_user("manager")
+        for target in ("peer", "root-fixture", "manager"):
+            status = self.client.patch(f"/api/users/{self.users[target]['public_id']}", json={"password":"temporary secret", "confirm_password":PASSWORD}).status_code
+            self.assertEqual(status, 403, target)
+        self.as_user("root-fixture")
+        url = f"/api/users/{self.users['reader']['public_id']}"
+        self.assertEqual(self.client.patch(url, json={"password":"temporary secret"}).status_code, 403)
+        changed = self.client.patch(url, json={"password":"temporary secret", "confirm_password":PASSWORD})
+        self.assertEqual(changed.status_code, 200, changed.text)
+        self.assertTrue(changed.json()["must_change_password"])
+        self.assertEqual(self.client.patch(url, json={"must_change_password":False}).status_code, 400)
+        audit = self.conn.execute("SELECT new_value FROM audit_logs WHERE action='user.password_reset'").fetchone()
+        self.assertNotIn("password", audit["new_value"])
+        self.assertNotIn("confirm_password", audit["new_value"])
+        del self.client.headers["Authorization"]
+        self.client.post("/api/auth/login", json={"username":"reader", "password":"temporary secret"}, headers={"Origin":ORIGIN}).raise_for_status()
+        self.assertTrue(self.client.get("/api/auth/me").json()["must_change_password"])
+        self.assertEqual(self.client.get("/api/exams").status_code, 403)
+        self.client.post("/api/auth/change-password", json={"old_password":"temporary secret", "new_password":"updated secret"}, headers={"Origin":ORIGIN}).raise_for_status()
+        self.assertEqual(self.client.get("/api/auth/me").status_code, 401)
+        self.client.post("/api/auth/login", json={"username":"reader", "password":"updated secret"}, headers={"Origin":ORIGIN}).raise_for_status()
+        self.assertEqual(self.client.get("/api/exams").status_code, 200)
+
+    def test_exam_scope_and_publication(self):
+        self.as_user("scoped")
+        self.assertEqual([exam['public_id'] for exam in self.client.get('/api/exams').json()], self.exams[:1])
+        url = f"/api/exams/{self.exams[0]}"
+        details = self.client.get(url).json()
+        self.assertEqual([subject['public_id'] for subject in details['subjects']], self.subjects[:1])
+        self.assertFalse(details['subjects_complete'])
+        roster = self.client.get(url + '/students').json()
+        self.assertEqual([row['public_id'] for row in roster], self.students[:1])
+        for suffix in ('', '/students', '/stats', '/overview', '/rankings/total', '/export.xlsx'):
+            self.assertEqual(self.client.get(f"/api/exams/{self.exams[1]}{suffix}").status_code, 404)
+        self.as_user("writer")
+        self.assertIn(self.exams[1], [exam['public_id'] for exam in self.client.get('/api/exams').json()])
+        self.as_user("root-fixture")
+        self.client.patch(f"/api/exams/{self.exams[1]}", json={"status":"published"}).raise_for_status()
+        self.as_user("scoped")
+        self.assertEqual(self.client.get(f"/api/exams/{self.exams[1]}").status_code, 200)
+
+    def test_scoped_aggregates(self):
+        self.as_user("scoped")
+        url = f"/api/exams/{self.exams[0]}"
+        data = self.client.get(url + '/overview').json()
+        self.assertEqual([row['class'] for row in data['classes']], ['A'])
+        self.assertEqual(data['students'], 1)
+        self.assertEqual(data['subjects'][0]['avg'], 0)
+        self.assertEqual(data['absentees'], [])
+        self.assertIsNone(data['subjects'][0]['above_avg_rate'])
+        for line in data['analytics']['cutoffs']['lines']:
+            self.assertEqual([row['class'] for row in line['classes']], ['A'])
+            self.assertIsNone(line['classes'][0]['contribution_rate'])
+        stats = self.client.get(url + '/stats').json()
+        self.assertEqual(stats['grade']['subject_avg'], {'=样例科目':0.0})
+        self.as_user("reader")
+        local = self.client.get(url + '/overview', params={'class_pid':self.classes[0]}).json()
+        self.assertEqual(local['advantages']['z_scores'], {})
+        self.assertIsNone(local['analytics']['rank_bands'])
+        ranks = self.client.get(url + f'/rankings/classes/{self.classes[0]}/total').json()
+        self.assertIsNone(ranks[0]['grade_rank'])
+
+    def test_scores_and_workbooks(self):
+        self.as_user("root-fixture")
+        url = f"/api/exams/{self.exams[0]}"
+        item = {"student_public_id":self.students[0], "subject_public_id":self.subjects[0]}
+        response = self.client.post(url + '/scores', json={'items':[{**item,'score':20}, {**item,'score':30}]})
+        self.assertEqual(response.json(), {'saved':1, 'changed':1})
+        with self.assertRaises(psycopg.errors.CheckViolation), self.conn.transaction():
+            self.conn.execute("UPDATE pg_temp.scores SET score = 'NaN'::numeric")
+        self.conn.execute("INSERT INTO app_config(key,value) VALUES ('export.stats.template', %s::jsonb)", ('{"title":"={exam_name}"}',))
+        self.conn.commit()
+        for kind in ('full', 'grade_rank', 'class_rank', 'stats'):
+            params = {'kind':kind}
+            if kind == 'class_rank':
+                params['class_pid'] = self.classes[0]
+            response = self.client.get(url + '/export.xlsx', params=params)
+            self.assertEqual(response.status_code, 200)
+            if kind == 'full':
+                self.assertIn('%2F', response.headers['content-disposition'])
+            with ZipFile(io.BytesIO(response.content)) as archive:
+                for name in archive.namelist():
+                    if name.startswith('xl/worksheets/'):
+                        self.assertNotIn(b'<f>', archive.read(name))
+            workbook = openpyxl.load_workbook(io.BytesIO(response.content))
+            cells = [cell for sheet in workbook for row in sheet for cell in row]
+            self.assertTrue(any(cell.data_type == 's' and str(cell.value).startswith('=') for cell in cells))
+            self.assertFalse(any(cell.data_type == 'f' for cell in cells))
+            workbook.close()
