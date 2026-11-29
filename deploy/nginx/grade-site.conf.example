@@ -1,6 +1,7 @@
 # 放在 http 上下文中；替换站点名、证书、根目录。HTTP 备用端口不提供站点或 API。
-limit_req_zone $binary_remote_addr zone=gm_login_ip:1m rate=20r/m;
-limit_req_zone $server_name zone=gm_login_site:1m rate=60r/m;
+limit_req_zone $binary_remote_addr zone=gm_api_ip:2m rate=60r/s;
+limit_req_zone $binary_remote_addr zone=gm_login_ip:1m rate=10r/s;
+limit_req_zone $binary_remote_addr zone=gm_export_ip:1m rate=20r/m;
 # 同一监听地址已有 default_server 时，在现有默认站点拒绝未知域名。
 server {
     listen 80 default_server;
@@ -25,6 +26,7 @@ server {
     ssl_certificate_key /path/to/privkey.pem;
     root /path/to/GradeManager/web/dist;
     client_max_body_size 1m;
+    limit_req_status 429;
     add_header Strict-Transport-Security "max-age=31536000" always;
     add_header X-Content-Type-Options nosniff always;
     add_header X-Frame-Options DENY always;
@@ -40,12 +42,20 @@ server {
     proxy_set_header X-Forwarded-For $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
     location ~ ^/api/auth/(login|token)/?$ {
-        limit_req zone=gm_login_ip burst=10 nodelay;
-        limit_req zone=gm_login_site burst=20 nodelay;
-        limit_req_status 429;
+        limit_req zone=gm_api_ip burst=200 nodelay;
+        # 同一 NAT 的登录高峰允许排队，平滑送往有限的密码校验槽位。
+        limit_req zone=gm_login_ip burst=100 delay=4;
         proxy_pass http://127.0.0.1:8000;
     }
-    location /api/ { proxy_pass http://127.0.0.1:8000; }
+    location ~ ^/api/exams/[^/]+/export\.xlsx/?$ {
+        limit_req zone=gm_api_ip burst=200 nodelay;
+        limit_req zone=gm_export_ip burst=4 nodelay;
+        proxy_pass http://127.0.0.1:8000;
+    }
+    location /api/ {
+        limit_req zone=gm_api_ip burst=200 nodelay;
+        proxy_pass http://127.0.0.1:8000;
+    }
     location = /health { proxy_pass http://127.0.0.1:8000; }
     location ~ ^/(docs|redoc|openapi\.json)(/|$) { return 404; }
     location / { try_files $uri $uri/ /index.html; }
