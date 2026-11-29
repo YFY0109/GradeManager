@@ -48,7 +48,12 @@ load_dotenv(ROOT / ".env")
 DSN = os.getenv("GM_DSN", "postgresql://grademanager@127.0.0.1:15432/grademanager")
 JWT_SECRET = os.getenv("GM_JWT_SECRET", "")
 JWT_ALG = "HS256"
-JWT_EXPIRE_MINUTES = int(os.getenv("GM_JWT_EXPIRE_MINUTES", "720"))
+try:
+    JWT_EXPIRE_MINUTES = int(os.getenv("GM_JWT_EXPIRE_MINUTES", "240"))
+    if JWT_EXPIRE_MINUTES < 1:
+        raise ValueError
+except ValueError as exc:
+    raise RuntimeError("GM_JWT_EXPIRE_MINUTES 必须为正整数（分钟）") from exc
 DEVELOPMENT = os.getenv("GM_ENV", "production") == "development"
 TRUSTED_PROXIES = parse_trusted_proxies(os.getenv("GM_TRUSTED_PROXIES", "127.0.0.1,::1"))
 _public_origin = os.getenv("GM_PUBLIC_ORIGIN", "")
