@@ -33,7 +33,7 @@ from app.login_limits import AccountBackoff, SourceBudget
 from app.main import app
 from app.schemas import ExamCreate, ExamUpdate, LoginIn, ScoreBatch, ScoreItem, UserUpdate
 from scripts.init_admin import initialize_admin
-from scripts.maintain_db import purge_expired_sessions
+from scripts.maintain_db import archive_audit_batch, purge_expired_sessions
 from scripts.publish_exams import publish_exams
 
 PASSWORD = "sample password for fixtures"
@@ -277,6 +277,20 @@ class PostgresSecurity(unittest.TestCase):
         self.assertEqual(purge_expired_sessions(self.conn), 1)
         self.assertEqual(purge_expired_sessions(self.conn), 0)
         self.assertEqual(self.conn.execute("SELECT digest FROM revoked_sessions").fetchone()["digest"], b"still-revoked")
+
+    def test_audit_archive_moves_complete_events_once(self):
+        self.conn.execute("""
+            INSERT INTO audit_logs(actor, action, table_name, old_value, new_value, created_at) VALUES
+                ('fixture', 'score.update', 'scores', '{"score":1}', '{"score":2}', now() - interval '100 days'),
+                ('fixture', 'export.download', 'exports', NULL, '{"kind":"full"}', now() - interval '91 days'),
+                ('fixture', 'export.download', 'exports', NULL, '{"kind":"stats"}', now());
+        """)
+        old_rows = self.conn.execute("SELECT * FROM audit_logs ORDER BY id LIMIT 2").fetchall()
+        self.assertEqual(archive_audit_batch(self.conn, 90, limit=1), 1)
+        self.assertEqual(archive_audit_batch(self.conn, 90), 1)
+        self.assertEqual(archive_audit_batch(self.conn, 90), 0)
+        self.assertEqual(self.conn.execute("SELECT * FROM audit_logs_archive ORDER BY id").fetchall(), old_rows)
+        self.assertEqual(self.conn.execute("SELECT new_value FROM audit_logs").fetchone()["new_value"], {"kind": "stats"})
 
     def test_reset_hierarchy_and_forced_change(self):
         self.as_user("manager")
