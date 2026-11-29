@@ -289,6 +289,7 @@ def _build_analytics(
     students: list[dict],
     score_map: dict,
     full_total: float,
+    grade_benchmarks: bool,
 ) -> dict:
     """构建扩展分析（全部基于已加载的内存数据）。"""
     class_students = {
@@ -306,9 +307,7 @@ def _build_analytics(
     visible_classes = (
         classes if class_id is None else [c for c in classes if c["id"] == class_id]
     )
-    can_rank = (
-        caps["can_rank_grade"] if class_id is None else caps["can_rank_class"]
-    )
+    can_rank = grade_benchmarks and caps["can_rank_grade"]
 
     # 优秀生 / 学困生
     top_bottom = None
@@ -578,7 +577,7 @@ def _build_analytics(
                     {
                         "total_online": online,
                         "total_rate": _ratio(online, eligible),
-                        "contribution_rate": _ratio(online, len(grade_online)),
+                        "contribution_rate": _ratio(online, len(grade_online)) if grade_benchmarks else None,
                     }
                 )
             else:
@@ -689,8 +688,14 @@ def overview(
         subjects = [s for s in all_subjects if s["id"] in allowed]
     if not caps["view_subject"]:
         subjects = []
+    grade_benchmarks = caps["can_report_grade"] and scope["all_classes"]
+    class_ids = None if scope["all_classes"] else scope["class_ids"]
+    if class_id is not None:
+        # 允许查看年排时，仍按全年级计算本班名次；班级名单和报告始终限于本班。
+        class_ids = None if grade_benchmarks or caps["can_rank_grade"] else [class_id]
     classes = conn.execute(
-        "SELECT id, public_id, name FROM classes ORDER BY id"
+        "SELECT id, public_id, name FROM classes WHERE (%s::int[] IS NULL OR id = ANY(%s)) ORDER BY id",
+        (class_ids, class_ids),
     ).fetchall()
     students = conn.execute(
         """
@@ -699,17 +704,19 @@ def overview(
         FROM students st
         JOIN classes c ON c.id = st.class_id
         WHERE st.status = 'active'
+          AND (%s::int[] IS NULL OR st.class_id = ANY(%s))
           AND EXISTS (
               SELECT 1 FROM scores sc
               WHERE sc.exam_id = %s AND sc.student_id = st.id
           )
         ORDER BY st.class_id, st.student_no
         """,
-        (exam_id,),
+        (class_ids, class_ids, exam_id),
     ).fetchall()
     score_rows = conn.execute(
-        "SELECT student_id, subject_id, score FROM scores WHERE exam_id = %s",
-        (exam_id,),
+        "SELECT sc.student_id, sc.subject_id, sc.score FROM scores sc JOIN students st ON st.id = sc.student_id "
+        "WHERE sc.exam_id = %s AND st.status = 'active' AND (%s::int[] IS NULL OR st.class_id = ANY(%s))",
+        (exam_id, class_ids, class_ids),
     ).fetchall()
     score_map = {
         (r["student_id"], r["subject_id"]): _f(r["score"]) for r in score_rows
@@ -724,17 +731,18 @@ def overview(
 
     # 年级各科均分/标准差（用于超均率与 z 分数）
     grade_subject: dict[int, dict] = {}
-    for sub in subjects:
+    for sub in subjects if grade_benchmarks else ():
         values = [
             score_map[(s["id"], sub["id"])]
             for s in students
             if score_map.get((s["id"], sub["id"])) is not None
         ]
+        avg = sum(values) / len(values) if values else None
         grade_subject[sub["id"]] = {
-            "avg": (sum(values) / len(values)) if values else None,
+            "avg": avg,
             "stddev": (
                 math.sqrt(
-                    sum((v - sum(values) / len(values)) ** 2 for v in values)
+                    sum((v - avg) ** 2 for v in values)
                     / len(values)
                 )
                 if values
@@ -762,7 +770,7 @@ def overview(
                 "absent": len(scoped_students) - summary["participants"],
                 "above_avg_rate": (
                     summary["avg"] / grade_subject[sub["id"]]["avg"]
-                    if summary["avg"] is not None
+                    if grade_benchmarks and summary["avg"] is not None
                     and grade_subject[sub["id"]]["avg"]
                     else None
                 ),
@@ -825,7 +833,7 @@ def overview(
 
     # 优劣势学科（班级视角）
     advantages = {"strong": [], "weak": [], "z_scores": {}}
-    if class_id is not None:
+    if class_id is not None and grade_benchmarks:
         z_scores = {}
         for row in subject_rows:
             sub = next(s for s in subjects if s["name"] == row["name"])
@@ -925,10 +933,11 @@ def overview(
         config=config,
         all_subjects=all_subjects,
         subjects=subjects,
-        classes=classes,
-        students=students,
+        classes=[cls for cls in classes if cls["id"] == class_id] if class_id is not None and not grade_benchmarks else classes,
+        students=scoped_students if class_id is not None and not grade_benchmarks else students,
         score_map=score_map,
         full_total=full_total,
+        grade_benchmarks=grade_benchmarks,
     )
 
     return {

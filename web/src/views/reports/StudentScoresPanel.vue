@@ -742,7 +742,8 @@ async function loadRanks(
         if (!student) continue
         for (const field of fields) {
           const key = `${item}:${field.key}`
-          student.ranks[key] = entry[field.key]
+          const rank = entry[field.key]
+          if (rank != null) student.ranks[key] = rank
           student.tied![key] = entry.tied_count
         }
       }

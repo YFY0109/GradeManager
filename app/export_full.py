@@ -170,9 +170,9 @@ def build_columns(data: dict, tpl, capabilities: dict | None = None) -> list[dic
     add("class", fields.class_, "class")
     add("name", fields.name, "name")
     add("student_no", fields.student_no, "student_no")
-    if allowed("can_rank_grade"):
+    if allowed("can_rank_grade") and allowed("view_total"):
         add("grade_rank", fields.grade_rank, "grade_rank", fmt.rank)
-    if allowed("can_rank_class"):
+    if allowed("can_rank_class") and allowed("view_total"):
         add("class_rank", fields.class_rank, "class_rank", fmt.rank)
 
     sc = tpl.subject_columns
@@ -188,7 +188,7 @@ def build_columns(data: dict, tpl, capabilities: dict | None = None) -> list[dic
                     "subject_id": sub["id"],
                 }
             )
-        if sc.grade_rank.enabled and allowed("can_rank_grade"):
+        if sc.grade_rank.enabled and allowed("can_rank_grade") and allowed("view_subject"):
             cols.append(
                 {
                     "key": f"grade_rank:{sub['id']}",
@@ -199,7 +199,7 @@ def build_columns(data: dict, tpl, capabilities: dict | None = None) -> list[dic
                     "subject_id": sub["id"],
                 }
             )
-        if sc.class_rank.enabled and allowed("can_rank_class"):
+        if sc.class_rank.enabled and allowed("can_rank_class") and allowed("view_subject"):
             cols.append(
                 {
                     "key": f"class_rank:{sub['id']}",

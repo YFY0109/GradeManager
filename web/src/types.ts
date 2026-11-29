@@ -89,8 +89,8 @@ export interface RankRow {
   class_public_id: string
   class: string
   value: number
-  grade_rank: number
-  class_rank: number
+  grade_rank: number | null
+  class_rank: number | null
   tied_count: number
 }
 

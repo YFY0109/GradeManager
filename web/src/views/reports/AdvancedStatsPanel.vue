@@ -304,16 +304,16 @@
           >
             <template #default="{ row }">{{ pct(row.total_rate) }}</template>
           </el-table-column>
-          <el-table-column label="贡献率" width="90">
+          <el-table-column v-if="gradeBenchmarks" label="贡献率" width="90">
             <template #default="{ row }">{{ pct(row.contribution_rate) }}</template>
           </el-table-column>
         </el-table>
         <p class="muted note">
           <template v-if="currentCutoff?.mode === 'above'">
-            上线率 = 本班上线人数 ÷ 本班齐全人数；贡献率 = 本班上线人数 ÷ 年级上线人数。
+            上线率 = 本班上线人数 ÷ 本班齐全人数。<template v-if="gradeBenchmarks">贡献率 = 本班上线人数 ÷ 年级上线人数。</template>
           </template>
           <template v-else>
-            过差率 = 本班过差人数 ÷ 本班齐全人数；贡献率 = 本班过差人数 ÷ 年级过差人数。
+            过差率 = 本班过差人数 ÷ 本班齐全人数。<template v-if="gradeBenchmarks">贡献率 = 本班过差人数 ÷ 年级过差人数。</template>
           </template>
         </p>
       </template>
@@ -396,6 +396,7 @@ echarts.use([BarChart, GridComponent, LegendComponent, TooltipComponent, CanvasR
 
 const props = defineProps<{
   data: Overview
+  gradeBenchmarks: boolean
   scopeType: 'grade' | 'class'
 }>()
 

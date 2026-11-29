@@ -123,7 +123,7 @@
           <el-table-column label="低分率" width="80">
             <template #default="{ row }">{{ pct(row.poor_rate) }}</template>
           </el-table-column>
-          <el-table-column v-if="scopeType === 'class'" label="超均率" width="85">
+          <el-table-column v-if="scopeType === 'class' && gradeBenchmarks" label="超均率" width="85">
             <template #default="{ row }">{{ pct(row.above_avg_rate) }}</template>
           </el-table-column>
         </el-table>
@@ -190,7 +190,7 @@
       />
 
       <el-card
-        v-if="scopeType === 'class' && data.advantages.z_scores"
+        v-if="scopeType === 'class' && gradeBenchmarks && data.advantages.z_scores"
         class="block"
       >
         <template #header>优劣势学科对比</template>
@@ -310,6 +310,7 @@
       <AdvancedStatsPanel
         v-if="data.analytics"
         :data="data"
+        :grade-benchmarks="gradeBenchmarks"
         :scope-type="scopeType"
       />
     </template>
@@ -384,6 +385,7 @@ let segmentChart: ReturnType<typeof echarts.init> | null = null
 let radarChart: ReturnType<typeof echarts.init> | null = null
 
 const canRankGrade = computed(() => auth.can('can_rank_grade'))
+const gradeBenchmarks = computed(() => auth.can('can_report_grade') && !!auth.user?.scope.all_classes)
 const canViewTotal = computed(() => auth.can('view_total'))
 const subjectNames = computed(() =>
   (data.value?.subjects ?? []).map((subject) => subject.name),

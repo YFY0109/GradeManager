@@ -62,6 +62,7 @@ def query_rank(
     class_id: int | None = None,
     scope: str = "grade",
     class_ids: list[int] | None = None,
+    capabilities: dict | None = None,
 ):
     """分数序排名（同时给出年级名次与班级名次）。
 
@@ -130,6 +131,8 @@ def query_rank(
 
     order_col = "class_rank" if (scope == "class" and class_id is not None) else "grade_rank"
     params["class_ids"] = class_ids
+    params["grade_rank"] = capabilities is None or capabilities["can_rank_grade"]
+    params["class_rank"] = capabilities is None or capabilities["can_rank_class"]
     sql = (
         base
         + f"""
@@ -137,15 +140,17 @@ def query_rank(
             SELECT *,
                    RANK() OVER (ORDER BY value DESC) AS grade_rank,
                    RANK() OVER (PARTITION BY class_id ORDER BY value DESC) AS class_rank,
-                   COUNT(*) OVER (PARTITION BY value) AS tied_count
+                   CASE WHEN %(grade_rank)s THEN COUNT(*) OVER (PARTITION BY value)
+                        ELSE COUNT(*) OVER (PARTITION BY class_id, value) END AS tied_count
             FROM base
         )
         SELECT student_public_id, student_no, name, class_public_id, class,
-               value, grade_rank, class_rank, tied_count
+               value, CASE WHEN %(grade_rank)s THEN grade_rank END AS grade_rank,
+               CASE WHEN %(class_rank)s THEN class_rank END AS class_rank, tied_count
         FROM ranked
         WHERE (%(class_id)s::int IS NULL OR class_id = %(class_id)s)
           AND (%(class_ids)s::int[] IS NULL OR class_id = ANY(%(class_ids)s))
-        ORDER BY {order_col}, student_no
+        ORDER BY ranked.{order_col}, student_no
         """
     )
     return conn.execute(sql, params).fetchall()
@@ -251,7 +256,7 @@ def grade_total_rank(
     if not capabilities_for(user)["view_total"]:
         raise HTTPException(status_code=403, detail="无权限：查看总分")
     return query_rank(
-        conn, _exam_id(conn, exam_pid), class_ids=_scope_class_ids(scope)
+        conn, _exam_id(conn, exam_pid), class_ids=_scope_class_ids(scope), capabilities=capabilities_for(user)
     )
 
 
@@ -272,6 +277,7 @@ def grade_subject_rank(
         _exam_id(conn, exam_pid),
         subject_id=subject_id,
         class_ids=_scope_class_ids(scope),
+        capabilities=capabilities_for(user),
     )
 
 
@@ -292,6 +298,7 @@ def class_total_rank(
         _exam_id(conn, exam_pid),
         class_id=class_id,
         scope="class",
+        capabilities=capabilities_for(user),
     )
 
 
@@ -316,14 +323,16 @@ def class_subject_rank(
         subject_id=subject_id,
         class_id=class_id,
         scope="class",
+        capabilities=capabilities_for(user),
     )
 
 
-def stats_data(exam_pid: UUID, conn):
+def stats_data(exam_pid: UUID, conn, class_ids: list[int] | None = None):
     exam_id = _exam_id(conn, exam_pid)
     config = load_stats_config(conn)
     thresholds = {
         "exam_id": exam_id,
+        "class_ids": class_ids,
         "excellent": config.excellent,
         "good": config.good,
         "pass": config.pass_,
@@ -337,6 +346,7 @@ def stats_data(exam_pid: UUID, conn):
           ON es.exam_id = sc.exam_id AND es.subject_id = sc.subject_id
         JOIN students st ON st.id = sc.student_id
         WHERE sc.exam_id = %s AND st.status = 'active'
+          AND (%s::int[] IS NULL OR st.class_id = ANY(%s))
         GROUP BY sc.student_id
         HAVING count(*) = (
                    SELECT count(*) FROM exam_subjects
@@ -344,7 +354,7 @@ def stats_data(exam_pid: UUID, conn):
                )
            AND bool_and(sc.score IS NOT NULL)
         """,
-        (exam_id, exam_id),
+        (exam_id, class_ids, class_ids, exam_id),
     ).fetchall()
     ok_ids = [r["student_id"] for r in ok_rows]
 
@@ -377,10 +387,11 @@ def stats_data(exam_pid: UUID, conn):
         JOIN subjects sub ON sub.id = sc.subject_id
         WHERE sc.exam_id = %s AND sc.score IS NOT NULL
           AND st.status = 'active'
+          AND (%s::int[] IS NULL OR st.class_id = ANY(%s))
         GROUP BY sub.id, sub.name, es.full_score, sub.sort_order
         ORDER BY sub.sort_order
         """,
-        (exam_id,),
+        (exam_id, class_ids, class_ids),
     ).fetchall()
 
     class_subject_avgs = conn.execute(
@@ -393,10 +404,11 @@ def stats_data(exam_pid: UUID, conn):
         JOIN subjects sub ON sub.id = sc.subject_id
         WHERE sc.exam_id = %s AND sc.score IS NOT NULL
           AND st.status = 'active'
+          AND (%s::int[] IS NULL OR st.class_id = ANY(%s))
         GROUP BY st.class_id, sub.name, sub.sort_order
         ORDER BY st.class_id, sub.sort_order
         """,
-        (exam_id,),
+        (exam_id, class_ids, class_ids),
     ).fetchall()
     class_avg_map: dict[int, dict[str, float]] = {}
     for row in class_subject_avgs:
@@ -421,6 +433,7 @@ def stats_data(exam_pid: UUID, conn):
         JOIN subjects sub ON sub.id = sc.subject_id
         WHERE sc.exam_id = %(exam_id)s
           AND st.status = 'active'
+          AND (%(class_ids)s::int[] IS NULL OR st.class_id = ANY(%(class_ids)s))
         GROUP BY st.class_id, c.name, sub.id, sub.name, es.full_score, sub.sort_order
         ORDER BY st.class_id, sub.sort_order
         """,
@@ -442,6 +455,7 @@ def stats_data(exam_pid: UUID, conn):
         JOIN subjects sub ON sub.id = sc.subject_id
         WHERE sc.exam_id = %(exam_id)s
           AND st.status = 'active'
+          AND (%(class_ids)s::int[] IS NULL OR st.class_id = ANY(%(class_ids)s))
         GROUP BY sub.id, sub.name, es.full_score, sub.sort_order
         ORDER BY sub.sort_order
         """,
@@ -549,6 +563,7 @@ def filter_stats(
     conn,
     scope: dict,
     include_total: bool = True,
+    include_subject: bool = True,
 ) -> dict:
     """按用户范围裁剪统计结果（班级/科目/总分可见性）。"""
     class_public_ids: set[str] | None = None
@@ -560,7 +575,9 @@ def filter_stats(
         class_public_ids = {str(r["public_id"]) for r in rows}
 
     subject_names: set[str] | None = None
-    if not scope["all_subjects"]:
+    if not include_subject:
+        subject_names = set()
+    elif not scope["all_subjects"]:
         rows = conn.execute(
             "SELECT name FROM subjects WHERE id = ANY(%s)",
             (scope["subject_ids"],),
@@ -616,10 +633,11 @@ def stats(
 ):
     if not capabilities_for(user)["view_stats"]:
         raise HTTPException(status_code=403, detail="无权限：查看汇总指标")
-    data = stats_data(exam_pid, conn)
+    data = stats_data(exam_pid, conn, _scope_class_ids(scope))
     return filter_stats(
         data,
         conn=conn,
         scope=scope,
         include_total=capabilities_for(user)["view_total"],
+        include_subject=capabilities_for(user)["view_subject"],
     )

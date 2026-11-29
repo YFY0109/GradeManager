@@ -16,7 +16,6 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 
 from ..audit import write_audit
-from ..auth import current_user
 from ..db import get_db
 from ..exam_access import visible_exam
 from ..export_config import load_template
@@ -204,12 +203,13 @@ def _export_stats(
             detail="无权限：导出统计表（需要年级报告与汇总指标权限）",
         )
     tpl = load_template(conn, "stats")
-    data = stats_data(exam_pid, conn)
+    data = stats_data(exam_pid, conn, _scope_class_ids(user_scope))
     data = filter_stats(
         data,
         conn=conn,
         scope=user_scope,
         include_total=capabilities_for(user)["view_total"],
+        include_subject=capabilities_for(user)["view_subject"],
     )
     styles = tpl.styles
 
