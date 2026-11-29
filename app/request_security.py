@@ -104,6 +104,10 @@ class RequestSecurity:
             if not login_attempts.admit(client_ip(request)):
                 response = JSONResponse({"detail": "登录请求过多，请稍后重试"}, 429, headers={"Retry-After": "60"})
                 return await response(scope, receive, send_headers)
+            if path == "/api/auth/token":
+                content_types = request.headers.getlist("content-type")
+                if len(content_types) != 1 or content_types[0].partition(";")[0].strip().lower() != "application/json":
+                    return await reject(415, "令牌接口仅接受 application/json")
 
         length = request.headers.get("content-length")
         if length is not None:

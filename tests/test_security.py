@@ -135,6 +135,14 @@ class SecurityBoundaries(unittest.TestCase):
             for header in ("content-security-policy", "strict-transport-security", "x-frame-options", "x-content-type-options", "referrer-policy"):
                 self.assertIn(header, client.get("/health").headers)
 
+    def test_token_requires_json_before_database(self):
+        client = TestClient(app, base_url=ORIGIN)
+        for headers in ({}, {"content-type": "text/plain"}, {"content-type": "application/x-www-form-urlencoded"}):
+            with self.subTest(headers=headers):
+                self.assertEqual(client.post("/api/auth/token", content=b"{}", headers=headers).status_code, 415)
+        client.cookies.set("gm_token", "fixture")
+        self.assertEqual(client.post("/api/auth/token", json={}).status_code, 403)
+
 
 @unittest.skipUnless(os.getenv("GM_TEST_DSN"), "GM_TEST_DSN 未设置")
 class PostgresSecurity(unittest.TestCase):
@@ -206,14 +214,15 @@ class PostgresSecurity(unittest.TestCase):
             failure = self.client.post("/api/auth/login", json={"username": username, "password": "wrong"}, headers={"Origin": ORIGIN})
             self.assertEqual((failure.status_code, failure.json()["detail"]), (401, "用户名或密码错误"))
         self.assertEqual(self.conn.execute("SELECT count(*) AS n FROM audit_logs").fetchone()["n"], 2)
+        other = self.client.post("/api/auth/token", json={"username":"reader", "password":PASSWORD}, headers={"Content-Type":"application/json; charset=utf-8"})
+        self.assertEqual(other.status_code, 200)
+        self.assertNotIn("set-cookie", other.headers)
         login = self.client.post("/api/auth/login", json={"username":"reader", "password":PASSWORD}, headers={"Origin":ORIGIN})
         self.assertEqual(login.status_code, 200)
         self.assertNotIn("access_token", login.json())
         self.assertIn("Secure", login.headers["set-cookie"])
         cookie = self.client.cookies.get("gm_token")
         self.assertEqual(self.client.get("/api/auth/me").status_code, 200)
-        other = self.client.post("/api/auth/token", json={"username":"reader", "password":PASSWORD}, headers={"Origin":ORIGIN})
-        self.assertNotIn("set-cookie", other.headers)
         self.assertEqual(self.client.post("/api/auth/logout", headers={"Referer":ORIGIN + '/profile'}).status_code, 200)
         self.assertEqual(self.client.get("/api/auth/me", headers={"Authorization":"Bearer " + cookie}).status_code, 401)
         self.assertEqual(self.client.get("/api/auth/me", headers={"Authorization":"Bearer " + other.json()['access_token']}).status_code, 200)
