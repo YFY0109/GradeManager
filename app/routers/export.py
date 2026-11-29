@@ -59,7 +59,7 @@ def _xlsx_response(wb, filename: str) -> StreamingResponse:
         buf,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={
-            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename, safe='')}"
         },
     )
 
@@ -222,7 +222,7 @@ def _export_stats(
         exam_name = conn.execute(
             "SELECT name FROM exams WHERE id = %s", (exam_id,)
         ).fetchone()["name"]
-        ws.cell(row=1, column=1, value=tpl.title.format(exam_name=exam_name))
+        ws.cell(row=1, column=1, value=tpl.title.replace("{exam_name}", exam_name))
         ws.merge_cells(start_row=1, start_column=1, end_row=1, end_column=11)
         title_rows = 1
         row = 2

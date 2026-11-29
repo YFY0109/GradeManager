@@ -53,6 +53,9 @@ def apply_sheet_style(
     header_end = title_rows + header_rows
     for row in ws.iter_rows(min_row=1, max_row=n_rows, min_col=1, max_col=n_cols):
         for cell in row:
+            # 成绩工作簿没有公式。显式使用 XLSX 文本类型，保留原文和考号前导零。
+            if isinstance(cell.value, str):
+                cell.data_type = "s"
             if cell.row <= title_rows:
                 cell.font = title_font
                 cell.alignment = title_align

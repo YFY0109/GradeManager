@@ -181,7 +181,7 @@ def build_columns(data: dict, tpl, capabilities: dict | None = None) -> list[dic
             cols.append(
                 {
                     "key": f"score:{sub['id']}",
-                    "label": sc.score.label.format(subject=sub["name"]),
+                    "label": sc.score.label.replace("{subject}", sub["name"]),
                     "width": sc.score.width,
                     "number_format": fmt.score,
                     "kind": "score",
@@ -192,7 +192,7 @@ def build_columns(data: dict, tpl, capabilities: dict | None = None) -> list[dic
             cols.append(
                 {
                     "key": f"grade_rank:{sub['id']}",
-                    "label": sc.grade_rank.label.format(subject=sub["name"]),
+                    "label": sc.grade_rank.label.replace("{subject}", sub["name"]),
                     "width": sc.grade_rank.width,
                     "number_format": fmt.rank,
                     "kind": "subject_grade_rank",
@@ -203,7 +203,7 @@ def build_columns(data: dict, tpl, capabilities: dict | None = None) -> list[dic
             cols.append(
                 {
                     "key": f"class_rank:{sub['id']}",
-                    "label": sc.class_rank.label.format(subject=sub["name"]),
+                    "label": sc.class_rank.label.replace("{subject}", sub["name"]),
                     "width": sc.class_rank.width,
                     "number_format": fmt.rank,
                     "kind": "subject_class_rank",
@@ -368,7 +368,7 @@ def build_full_workbook(
     ranks = build_rankings(data)
     columns = build_columns(data, tpl, capabilities)
     exam_name = data["exam"]["name"]
-    title = tpl.title.format(exam_name=exam_name) if tpl.title else None
+    title = tpl.title.replace("{exam_name}", exam_name) if tpl.title else None
 
     want_grade = scope in ("all", "classes") or (scope == "grade")
     want_classes = scope in ("all", "classes")

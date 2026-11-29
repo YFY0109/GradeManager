@@ -10,9 +10,10 @@
 from __future__ import annotations
 
 import json
-from typing import Literal
+import logging
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
 
 CONFIG_KEYS = {
     "full": "export.full.template",
@@ -28,7 +29,7 @@ class StrictModel(BaseModel):
 
 class FieldConfig(StrictModel):
     enabled: bool = True
-    label: str = ""
+    label: str = Field(default="", max_length=100)
     width: float = Field(default=6.0, gt=0, le=100)
     number_format: str | None = None
 
@@ -125,10 +126,20 @@ class StylesConfig(StrictModel):
     print: PrintConfig = Field(default_factory=PrintConfig, alias="print")
 
 
+def _validate_title(value: str) -> str:
+    literal = value.replace("{exam_name}", "")
+    if "{" in literal or "}" in literal:
+        raise ValueError("标题仅支持 {exam_name} 占位符")
+    return value
+
+
+TemplateTitle = Annotated[str, Field(max_length=200), AfterValidator(_validate_title)]
+
+
 class FullTemplate(StrictModel):
     version: int = 1
     sheets: SheetsConfig = Field(default_factory=SheetsConfig)
-    title: str | None = None  # 支持 {exam_name}；None 表示不加标题行
+    title: TemplateTitle | None = None
     fields: FullFields = Field(default_factory=FullFields)
     subject_columns: SubjectColumns = Field(default_factory=SubjectColumns)
     absent_text: AbsentText = Field(default_factory=AbsentText)
@@ -145,7 +156,7 @@ def _stats_styles() -> StylesConfig:
 
 class StatsTemplate(StrictModel):
     version: int = 1
-    title: str | None = "{exam_name}成绩分析表"  # 支持 {exam_name}
+    title: TemplateTitle | None = "{exam_name}成绩分析表"
     styles: StylesConfig = Field(default_factory=_stats_styles)
 
 
@@ -159,7 +170,11 @@ def load_template(conn, name: str):
         "SELECT value FROM app_config WHERE key = %s", (CONFIG_KEYS[name],)
     ).fetchone()
     data = row["value"] if row and row["value"] else {}
-    return model.model_validate(data)
+    try:
+        return model.model_validate(data)
+    except ValidationError:
+        logging.getLogger(__name__).warning("已保存的 %s 导出模板无效，使用默认模板", name)
+        return model()
 
 
 def save_template(conn, name: str, body: dict) -> dict:
