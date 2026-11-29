@@ -8,6 +8,7 @@ import math
 import os
 import secrets
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 from uuid import UUID
@@ -30,6 +31,7 @@ from app.config import parse_origin, parse_trusted_proxies
 from app.db import get_db
 from app.export_config import FieldConfig, FullTemplate, StatsTemplate
 from app.export_full import build_full_workbook
+from app.login_audit import LoginFailureBuffer
 from app.login_limits import AccountBackoff, SourceBudget
 from app.main import app
 from app.routers import export as export_router
@@ -296,6 +298,31 @@ class PostgresSecurity(unittest.TestCase):
         self.assertEqual({row['record_id']: (row['new_value']['count'], row['new_value']['throttled']) for row in rows}, {
             str(self.users['reader']['id']): (4, 1), str(self.users['writer']['id']): (2, 1), None: (3, 0),
         })
+
+    def test_unverified_login_failures_are_batched_and_retried_after_failed_flush(self):
+        buffer = LoginFailureBuffer()
+        app.state.login_failures = buffer
+        self.addCleanup(delattr, app.state, "login_failures")
+        for name in ("missing-a", "reader", "missing-b"):
+            response = self.client.post("/api/auth/token", json={"username": name, "password": "wrong"})
+            self.assertEqual(response.status_code, 401)
+        known = str(self.users["reader"]["id"])
+        self.assertEqual(self.conn.execute("SELECT record_id FROM audit_logs").fetchone()["record_id"], known)
+        self.conn.commit()
+
+        @contextmanager
+        def transaction(fail=False):
+            with self.conn.transaction():
+                yield self.conn
+                if fail:
+                    raise psycopg.OperationalError("synthetic failed commit")
+
+        with self.assertRaises(psycopg.OperationalError):
+            buffer.flush(lambda: transaction(fail=True))
+        buffer.flush(transaction)
+        buffer.flush(transaction)
+        rows = self.conn.execute("SELECT record_id, new_value FROM audit_logs").fetchall()
+        self.assertEqual({row["record_id"]: row["new_value"]["count"] for row in rows}, {known: 1, None: 2})
 
     def test_maintenance_removes_only_expired_revocations(self):
         self.conn.execute("INSERT INTO revoked_sessions VALUES (%s, now() - interval '1 minute'), (%s, now() + interval '1 minute')",

@@ -22,6 +22,7 @@ from ..auth import (
 )
 from ..config import DEVELOPMENT, JWT_SECRET
 from ..db import get_db
+from ..login_audit import LoginFailure, write_login_failures
 from ..login_limits import account_backoff
 from ..permissions import capabilities_for, load_scope
 from ..request_security import client_ip, is_https
@@ -30,23 +31,14 @@ from ..schemas import ChangePasswordIn, LoginIn
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
-def _record_login_failure(conn, row, key: bytes, ip: str, *, throttled: bool):
-    # 每个已知账号每小时一行；未知账号合并，避免任意用户名膨胀审计。
-    conn.execute(
-        """
-        INSERT INTO audit_logs (actor, action, table_name, record_id, new_value, login_hour, login_key)
-        VALUES ('auth', 'auth.login.failed', 'users', %s,
-                jsonb_build_object('count', 1, 'throttled', %s::int, 'ip', %s::text, 'last_seen', now()),
-                date_trunc('hour', now(), 'UTC'), %s)
-        ON CONFLICT (login_hour, login_key) WHERE action = 'auth.login.failed' AND login_hour IS NOT NULL
-        DO UPDATE SET new_value = jsonb_build_object(
-            'count', (audit_logs.new_value->>'count')::bigint + 1,
-            'throttled', (audit_logs.new_value->>'throttled')::bigint + (EXCLUDED.new_value->>'throttled')::int,
-            'ip', EXCLUDED.new_value->>'ip', 'last_seen', now()
-        )
-        """,
-        (str(row["id"]) if row else None, int(throttled), ip, key if row else b""),
-    )
+def _record_login_failure(request, conn, row, key: bytes, ip: str, *, throttled=False, verified=False):
+    now = dt.datetime.now(dt.timezone.utc)
+    failure = LoginFailure(key if row else b"", str(row["id"]) if row else None, ip, now, now,
+                           throttled=int(throttled))
+    buffer = getattr(request.app.state, "login_failures", None)
+    if not verified and buffer is not None and buffer.add(failure):
+        return
+    write_login_failures(conn, [failure])
     conn.commit()
 
 
@@ -65,7 +57,7 @@ def _authenticate(body: LoginIn, request: Request, conn):
     key = hmac.digest(JWT_SECRET.encode(), f"login:{body.username}".encode(), "sha256")
     # 未知或停用账号仅走廉价失败路径，不占用密码哈希槽。
     if row is None or row["status"] != "active":
-        _record_login_failure(conn, row, key, ip, throttled=False)
+        _record_login_failure(request, conn, row, key, ip)
         raise HTTPException(401, "用户名或密码错误")
 
     throttled = not account_backoff.begin(key)
@@ -74,12 +66,12 @@ def _authenticate(body: LoginIn, request: Request, conn):
         try:
             failed = not verify_password(row["password_hash"], body.password, wait=0.25)
         except PasswordWorkBusy:
-            _record_login_failure(conn, row, key, ip, throttled=True)
+            _record_login_failure(request, conn, row, key, ip, throttled=True)
             raise
         finally:
             account_backoff.finish(key, failed=failed)
     if throttled or failed:
-        _record_login_failure(conn, row, key, ip, throttled=throttled)
+        _record_login_failure(request, conn, row, key, ip, throttled=throttled, verified=bool(failed))
         raise HTTPException(401, "用户名或密码错误")
 
     updated = conn.execute(

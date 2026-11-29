@@ -1,5 +1,6 @@
 """GradeManager API 入口。"""
 
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -8,6 +9,7 @@ from fastapi.responses import JSONResponse
 
 from .db import create_pool
 from .config import DEVELOPMENT, PUBLIC_ORIGIN
+from .login_audit import LoginFailureBuffer, flush_login_failures
 from .request_security import RequestSecurity
 
 from .routers import (
@@ -28,7 +30,16 @@ from .routers import (
 async def lifespan(app: FastAPI):
     with create_pool() as pool:
         app.state.db_pool = pool
-        yield
+        buffer = LoginFailureBuffer()
+        app.state.login_failures = buffer
+        stop = asyncio.Event()
+        flush_task = asyncio.create_task(flush_login_failures(buffer, pool, stop))
+        try:
+            yield
+        finally:
+            stop.set()
+            await flush_task
+            del app.state.login_failures
 
 
 if not DEVELOPMENT and PUBLIC_ORIGIN is None:
