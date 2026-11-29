@@ -24,10 +24,15 @@ _dummy_hash = _ph.hash(secrets.token_urlsafe(32))
 _hash_slots = BoundedSemaphore(2)
 
 
+class PasswordWorkBusy(HTTPException):
+    def __init__(self):
+        super().__init__(429, "认证服务繁忙，请稍后重试", headers={"Retry-After": "2"})
+
+
 @contextmanager
-def _password_work():
-    if not _hash_slots.acquire(blocking=False):
-        raise HTTPException(429, "认证服务繁忙，请稍后重试", headers={"Retry-After": "2"})
+def _password_work(wait: float = 0):
+    if not _hash_slots.acquire(timeout=wait):
+        raise PasswordWorkBusy()
     try:
         yield
     finally:
@@ -39,8 +44,8 @@ def hash_password(password: str) -> str:
         return _ph.hash(password)
 
 
-def verify_password(password_hash: str | None, password: str) -> bool:
-    with _password_work():
+def verify_password(password_hash: str | None, password: str, *, wait: float = 0) -> bool:
+    with _password_work(wait):
         try:
             valid = _ph.verify(password_hash or _dummy_hash, password)
             return bool(password_hash) and valid

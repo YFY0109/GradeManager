@@ -26,7 +26,7 @@ os.environ.setdefault("GM_JWT_SECRET", secrets.token_urlsafe(32))
 from app import auth, request_security
 from app.db import get_db
 from app.export_config import FieldConfig, FullTemplate, StatsTemplate
-from app.login_limits import SourceBudget
+from app.login_limits import AccountBackoff, SourceBudget
 from app.main import app
 from app.schemas import ExamCreate, ExamUpdate, LoginIn, ScoreBatch, ScoreItem, UserUpdate
 
@@ -55,15 +55,34 @@ class SecurityBoundaries(unittest.TestCase):
         self.assertTrue(pool.closed)
 
     def test_source_budget_is_bounded_and_expires(self):
-        budget = SourceBudget(60, per_source=1, total=2)
+        budget = SourceBudget(60, per_source=1, max_sources=2)
         with patch("app.login_limits.monotonic", return_value=10):
             self.assertTrue(budget.admit("a"))
-            self.assertFalse(budget.admit("a"))
             self.assertTrue(budget.admit("b"))
-            self.assertFalse(budget.admit("c"))
+            self.assertFalse(budget.admit("b"))
+            self.assertTrue(budget.admit("c"))
+            self.assertEqual(list(budget.windows), ["b", "c"])
         with patch("app.login_limits.monotonic", return_value=71):
-            self.assertTrue(budget.admit("a"))
-            self.assertEqual(dict(budget.counts), {"a": 1})
+            self.assertTrue(budget.admit("b"))
+
+    def test_account_backoff_is_bounded_and_does_not_extend_on_denial(self):
+        backoff = AccountBackoff(max_accounts=2)
+        with patch("app.login_limits.monotonic", return_value=10) as now:
+            for delay in (0, 0, 1, 2, 4, 8, 8):
+                self.assertTrue(backoff.begin(b"a"))
+                self.assertFalse(backoff.begin(b"a"))
+                backoff.finish(b"a", failed=True)
+                if delay:
+                    now.return_value += delay - 0.5
+                    self.assertFalse(backoff.begin(b"a"))
+                    now.return_value += 0.5
+            self.assertTrue(backoff.begin(b"a"))
+            backoff.finish(b"a", failed=False)
+            self.assertNotIn(b"a", backoff.failures)
+            for key in (b"a", b"b", b"c"):
+                self.assertTrue(backoff.begin(key))
+                backoff.finish(key, failed=True)
+            self.assertEqual(list(backoff.failures), [b"b", b"c"])
 
     def test_password_work_and_invalid_hash(self):
         with patch.object(auth, "_ph", wraps=auth._ph) as ph:
@@ -127,8 +146,9 @@ class PostgresSecurity(unittest.TestCase):
         self.conn = psycopg.connect(os.environ["GM_TEST_DSN"], row_factory=dict_row)
         self.addCleanup(self.conn.close)
         self.conn.execute("SET search_path TO pg_temp, pg_catalog")
-        for name in ("schema.sql", "002_m2_enhancements.sql", "003_m3_auth.sql", "004_roles.sql", "005_finite_scores.sql", "006_revoked_sessions.sql"):
-            ddl = (ROOT / "db" / name).read_text().replace("CREATE TABLE IF NOT EXISTS", "CREATE TEMP TABLE IF NOT EXISTS")
+        db_dir = ROOT / "db"
+        for migration in [db_dir / "schema.sql", *sorted(db_dir.glob("[0-9]*.sql"))]:
+            ddl = migration.read_text().replace("CREATE TABLE IF NOT EXISTS", "CREATE TEMP TABLE IF NOT EXISTS")
             self.conn.execute(ddl)
         self.assertTrue(self.conn.execute("SELECT to_regclass('users') = to_regclass('pg_temp.users') AS isolated").fetchone()["isolated"])
         self.conn.execute("""
@@ -169,8 +189,9 @@ class PostgresSecurity(unittest.TestCase):
         self.addCleanup(app.dependency_overrides.pop, get_db)
         self.client = TestClient(app, base_url=ORIGIN, client=("192.0.2.8", 40100))
         self.addCleanup(self.client.close)
-        self.enterContext(patch("app.request_security.login_attempts", SourceBudget(60, 20, 60)))
-        self.enterContext(patch("app.routers.auth.failure_audits", SourceBudget(300, 1, 10)))
+        self.enterContext(patch("app.request_security.login_attempts", SourceBudget(60, 600, 4096)))
+        self.enterContext(patch("app.routers.auth.account_backoff", AccountBackoff()))
+        self.enterContext(patch("app.routers.auth.unknown_backoff", AccountBackoff(max_accounts=2)))
 
     def ids(self, table):
         return [str(row["public_id"]) for row in self.conn.execute(f"SELECT public_id FROM {table} ORDER BY id")]
@@ -184,7 +205,7 @@ class PostgresSecurity(unittest.TestCase):
         for username in ("unknown", "reader"):
             failure = self.client.post("/api/auth/login", json={"username": username, "password": "wrong"}, headers={"Origin": ORIGIN})
             self.assertEqual((failure.status_code, failure.json()["detail"]), (401, "用户名或密码错误"))
-        self.assertEqual(self.conn.execute("SELECT count(*) AS n FROM audit_logs").fetchone()["n"], 1)
+        self.assertEqual(self.conn.execute("SELECT count(*) AS n FROM audit_logs").fetchone()["n"], 2)
         login = self.client.post("/api/auth/login", json={"username":"reader", "password":PASSWORD}, headers={"Origin":ORIGIN})
         self.assertEqual(login.status_code, 200)
         self.assertNotIn("access_token", login.json())
@@ -196,10 +217,28 @@ class PostgresSecurity(unittest.TestCase):
         self.assertEqual(self.client.post("/api/auth/logout", headers={"Referer":ORIGIN + '/profile'}).status_code, 200)
         self.assertEqual(self.client.get("/api/auth/me", headers={"Authorization":"Bearer " + cookie}).status_code, 401)
         self.assertEqual(self.client.get("/api/auth/me", headers={"Authorization":"Bearer " + other.json()['access_token']}).status_code, 200)
-        with patch("app.request_security.login_attempts", SourceBudget(60, 0, 0)):
+        with patch("app.request_security.login_attempts", SourceBudget(60, 0, 1)):
             limited = self.client.post("/api/auth/token", json={"username":"reader", "password":PASSWORD})
             self.assertEqual(limited.status_code, 429)
             self.assertIn("retry-after", limited.headers)
+
+    def test_login_failure_counts_survive_other_accounts_and_sources(self):
+        other = TestClient(app, base_url=ORIGIN, client=("198.51.100.3", 40100))
+        self.addCleanup(other.close)
+        with patch("app.routers.auth.verify_password", return_value=False) as verify, patch("app.login_limits.monotonic", return_value=100):
+            names = ("reader", "reader", "reader", "random-a", "random-b", "random-c", "reader", "writer")
+            for client, username in zip((self.client, other) * 4, names):
+                failure = client.post("/api/auth/token", json={"username": username, "password": "wrong"})
+                self.assertEqual((failure.status_code, failure.json()["detail"]), (401, "用户名或密码错误"))
+            self.assertEqual(verify.call_count, 7)
+        with patch("app.routers.auth.verify_password", side_effect=auth.PasswordWorkBusy()):
+            busy = self.client.post("/api/auth/token", json={"username": "writer", "password": "wrong"})
+            self.assertEqual(busy.status_code, 429)
+        rows = self.conn.execute("SELECT record_id, actor, new_value FROM audit_logs WHERE action='auth.login.failed'").fetchall()
+        self.assertEqual({row['actor'] for row in rows}, {'auth'})
+        self.assertEqual({row['record_id']: (row['new_value']['count'], row['new_value']['throttled']) for row in rows}, {
+            str(self.users['reader']['id']): (4, 1), str(self.users['writer']['id']): (2, 1), None: (3, 0),
+        })
 
     def test_reset_hierarchy_and_forced_change(self):
         self.as_user("manager")
