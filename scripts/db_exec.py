@@ -7,7 +7,7 @@
 import sys
 import psycopg
 
-DSN = "postgresql://grademanager@127.0.0.1:15432/grademanager"
+from script_db import database_dsn
 
 
 def main() -> None:
@@ -17,7 +17,7 @@ def main() -> None:
     path = sys.argv[1]
     with open(path, encoding="utf-8") as f:
         sql = f.read()
-    with psycopg.connect(DSN) as conn:
+    with psycopg.connect(database_dsn()) as conn:
         with conn.cursor() as cur:
             cur.execute(sql)
     print(f"OK: executed {path}")

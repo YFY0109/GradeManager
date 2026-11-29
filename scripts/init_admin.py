@@ -11,7 +11,7 @@ import sys
 import psycopg
 from argon2 import PasswordHasher
 
-DSN = "postgresql://grademanager@127.0.0.1:15432/grademanager"
+from script_db import database_dsn
 
 
 def main() -> None:
@@ -20,7 +20,7 @@ def main() -> None:
     if not password:
         sys.exit("请通过环境变量 ADMIN_PASSWORD 提供密码")
     password_hash = PasswordHasher().hash(password)
-    with psycopg.connect(DSN) as conn:
+    with psycopg.connect(database_dsn()) as conn:
         conn.execute(
             """
             INSERT INTO users (username, password_hash, role)
