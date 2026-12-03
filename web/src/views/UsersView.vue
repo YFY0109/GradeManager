@@ -13,12 +13,19 @@
       </div>
     </div>
 
-    <el-table v-loading="loading" :data="users" border stripe>
+    <el-table
+      v-loading="loading"
+      :data="users"
+      border
+      stripe
+      :size="isMobile ? 'small' : 'default'"
+    >
       <el-table-column
         prop="username"
         label="用户名"
         :width="isMobile ? 100 : 130"
-        :fixed="!isMobile"
+        fixed
+        show-overflow-tooltip
       />
       <el-table-column prop="display_name" label="姓名" width="110" />
       <el-table-column label="角色" min-width="160">
