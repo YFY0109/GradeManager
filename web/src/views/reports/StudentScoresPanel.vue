@@ -92,18 +92,23 @@
       row-key="public_id"
       border
       stripe
-      height="calc(100vh - 370px)"
+      :height="isMobile ? 'calc(100dvh - 320px)' : 'calc(100vh - 370px)'"
       :empty-text="searchTerm || hasActiveFilters ? '未找到符合条件的学生' : '暂无学生数据'"
       @sort-change="changeSort"
     >
-      <el-table-column prop="student_no" label="考号" width="110" fixed />
-      <el-table-column prop="name" label="姓名" width="100" fixed />
+      <el-table-column
+        prop="student_no"
+        label="考号"
+        :width="isMobile ? 90 : 110"
+        :fixed="!isMobile"
+      />
+      <el-table-column prop="name" label="姓名" :width="isMobile ? 80 : 100" fixed />
       <el-table-column
         v-if="scopeType === 'grade'"
         prop="class"
         label="班级"
-        width="80"
-        fixed
+        :width="isMobile ? 70 : 80"
+        :fixed="!isMobile"
       />
       <el-table-column v-if="canViewTotalForExam" label="总分" width="90">
         <template #default="{ row }">{{ row.totalText }}</template>
@@ -337,7 +342,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { downloadBlob, examApi } from '../../api'
 import TablePager from '../../components/TablePager.vue'
@@ -403,6 +408,14 @@ const props = defineProps<{
 }>()
 const auth = useAuthStore()
 const FILTERED_RANK = 'filtered_rank'
+const isMobile = ref(window.innerWidth < 768)
+
+function handleResize() {
+  isMobile.value = window.innerWidth < 768
+}
+
+onMounted(() => window.addEventListener('resize', handleResize))
+onBeforeUnmount(() => window.removeEventListener('resize', handleResize))
 
 const rows = shallowRef<ScoreRow[]>([])
 const examSubjects = ref<ExamSubject[]>([])

@@ -64,7 +64,7 @@
       <el-card class="block">
         <template #header>学科成绩对比</template>
         <el-table :data="data.subjects" border size="small">
-          <el-table-column prop="name" label="学科" width="80" fixed />
+          <el-table-column prop="name" label="学科" width="80" :fixed="!isMobile" />
           <el-table-column prop="participants" label="实考" width="70" />
           <el-table-column label="缺考" width="70">
             <template #default="{ row }">
@@ -239,7 +239,7 @@
           <span v-if="canRankGrade" class="muted">均分相同并列，无成绩不排名</span>
         </div>
         <el-table :data="sortedClassRows" row-key="class_public_id" border size="small">
-          <el-table-column prop="class" label="班级" width="90" fixed />
+          <el-table-column prop="class" label="班级" width="90" :fixed="!isMobile" />
           <el-table-column prop="students" label="人数" width="80" />
           <el-table-column v-if="canViewTotal" prop="complete" label="齐全" width="80" />
           <template v-for="column in classMeanColumns" :key="column.key">
@@ -273,7 +273,7 @@
           </div>
         </template>
         <el-table :data="classStats.classes" border size="small">
-          <el-table-column prop="class" label="班级" width="90" fixed />
+          <el-table-column prop="class" label="班级" width="90" :fixed="!isMobile" />
           <el-table-column label="实考" width="80">
             <template #default="{ row }">
               {{ classSubjectRate(row, classStatsSubject)?.participants ?? '—' }}
@@ -320,7 +320,7 @@
     <el-dialog
       v-model="absentDialog"
       :title="`${absentSubject}缺考名单`"
-      width="560px"
+      width="min(560px, 94vw)"
     >
       <el-table :data="absentStudents" border size="small" max-height="420">
         <el-table-column prop="student_no" label="考号" width="130" />
@@ -372,6 +372,7 @@ const data = ref<Overview | null>(null)
 const classStats = ref<Stats | null>(null)
 const classStatsSubject = ref('')
 const loading = ref(false)
+const isMobile = ref(window.innerWidth < 768)
 const levelSubject = ref('')
 const segmentSubject = ref('')
 const absentDialog = ref(false)
@@ -629,6 +630,7 @@ function renderCharts() {
 }
 
 function handleResize() {
+  isMobile.value = window.innerWidth < 768
   levelChart?.resize()
   segmentChart?.resize()
   radarChart?.resize()
@@ -719,5 +721,23 @@ onBeforeUnmount(() => {
 
 .chart-radar {
   height: 360px;
+}
+
+@media (max-width: 640px) {
+  .chart {
+    height: 260px;
+  }
+
+  .chart-radar {
+    height: 300px;
+  }
+
+  .chart-header {
+    flex-wrap: wrap;
+  }
+
+  .chart-header :deep(.el-select) {
+    width: 100% !important;
+  }
 }
 </style>

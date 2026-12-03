@@ -64,18 +64,23 @@
         row-key="public_id"
         border
         stripe
-        height="calc(100vh - 370px)"
+        :height="isMobile ? 'calc(100dvh - 340px)' : 'calc(100vh - 370px)'"
         :empty-text="searching ? '未找到匹配的学生' : '暂无学生数据'"
         @sort-change="changeSort"
       >
-        <el-table-column prop="student_no" label="考号" width="110" fixed />
-        <el-table-column prop="name" label="姓名" width="100" fixed />
+        <el-table-column
+          prop="student_no"
+          label="考号"
+          :width="isMobile ? 90 : 110"
+          :fixed="!isMobile"
+        />
+        <el-table-column prop="name" label="姓名" :width="isMobile ? 80 : 100" fixed />
         <el-table-column
           v-if="!classPid"
           prop="class"
           label="班级"
-          width="80"
-          fixed
+          :width="isMobile ? 70 : 80"
+          :fixed="!isMobile"
         />
         <el-table-column
           v-for="rank in item.rankItem ? rankFields : []"
@@ -123,7 +128,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { examApi } from '../../api'
 import TablePager from '../../components/TablePager.vue'
 import type { ComparisonRankRow, Exam, ExamSubject, Student } from '../../types'
@@ -157,6 +162,15 @@ const props = defineProps<{
   loadingCurrent: boolean
   searching: boolean
 }>()
+
+const isMobile = ref(window.innerWidth < 768)
+
+function handleResize() {
+  isMobile.value = window.innerWidth < 768
+}
+
+onMounted(() => window.addEventListener('resize', handleResize))
+onBeforeUnmount(() => window.removeEventListener('resize', handleResize))
 
 const reference = shallowRef<{ subjects: ExamSubject[]; complete: boolean; students: Map<string, Student> } | null>(null)
 const rankResults = shallowRef<RankResults | null>(null)

@@ -93,4 +93,13 @@ a {
   .el-form-item__content {
     margin-left: 0 !important;
   }
+
+  .el-dialog {
+    max-width: 94vw;
+  }
+
+  .el-dialog__body {
+    max-height: 68vh;
+    overflow-y: auto;
+  }
 }

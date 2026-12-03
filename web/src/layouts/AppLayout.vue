@@ -1,56 +1,29 @@
 <template>
   <el-container class="layout">
-    <el-aside :width="collapsed ? '64px' : '220px'" class="aside">
+    <el-aside v-if="!isMobile" :width="collapsed ? '64px' : '220px'" class="aside">
       <div class="brand">
         <span v-if="!collapsed">GradeManager</span>
         <span v-else>GM</span>
       </div>
-      <el-menu
-        v-if="!auth.user?.must_change_password"
-        :default-active="route.path"
-        :collapse="collapsed"
-        router
-        class="menu"
-      >
-        <el-menu-item index="/dashboard">
-          <el-icon><HomeFilled /></el-icon>
-          <template #title>首页</template>
-        </el-menu-item>
-        <el-menu-item index="/reports">
-          <el-icon><Document /></el-icon>
-          <template #title>测验报告</template>
-        </el-menu-item>
-        <el-menu-item v-if="auth.can('enter_scores')" index="/scores">
-          <el-icon><EditPen /></el-icon>
-          <template #title>成绩录入</template>
-        </el-menu-item>
-        <el-menu-item v-if="auth.can('export')" index="/export">
-          <el-icon><Download /></el-icon>
-          <template #title>导出中心</template>
-        </el-menu-item>
-        <el-menu-item v-if="auth.can('manage_users')" index="/users">
-          <el-icon><UserFilled /></el-icon>
-          <template #title>用户管理</template>
-        </el-menu-item>
-        <el-menu-item v-if="auth.can('manage_config')" index="/config">
-          <el-icon><Setting /></el-icon>
-          <template #title>配置管理</template>
-        </el-menu-item>
-        <el-menu-item v-if="auth.can('view_audit')" index="/audit-logs">
-          <el-icon><Document /></el-icon>
-          <template #title>审计日志</template>
-        </el-menu-item>
-        <el-menu-item index="/profile">
-          <el-icon><User /></el-icon>
-          <template #title>个人设置</template>
-        </el-menu-item>
-      </el-menu>
+      <NavMenu :collapse="collapsed" />
     </el-aside>
+
+    <el-drawer
+      v-if="isMobile"
+      v-model="drawerOpen"
+      direction="ltr"
+      size="220px"
+      :with-header="false"
+      class="mobile-drawer"
+    >
+      <div class="drawer-brand">GradeManager</div>
+      <NavMenu @select="drawerOpen = false" />
+    </el-drawer>
 
     <el-container>
       <el-header class="header">
         <div class="header-left">
-          <el-button text @click="collapsed = !collapsed">
+          <el-button text @click="toggleNav">
             <el-icon><Fold /></el-icon>
           </el-button>
           <el-tag size="small" type="info">{{ roleLabel }}</el-tag>
@@ -78,13 +51,15 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/auth'
+import NavMenu from '../components/NavMenu.vue'
 
 const auth = useAuthStore()
-const route = useRoute()
 const router = useRouter()
 const collapsed = ref(false)
+const isMobile = ref(window.innerWidth < 768)
+const drawerOpen = ref(false)
 
 const ROLE_LABELS: Record<string, string> = {
   admin: '管理员',
@@ -114,7 +89,20 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', handleResize)
 })
 
+function toggleNav() {
+  if (isMobile.value) {
+    drawerOpen.value = true
+  } else {
+    collapsed.value = !collapsed.value
+  }
+}
+
 function handleResize() {
+  const mobile = window.innerWidth < 768
+  if (mobile !== isMobile.value) {
+    isMobile.value = mobile
+    drawerOpen.value = false
+  }
   if (window.innerWidth < 900) collapsed.value = true
 }
 </script>
@@ -122,6 +110,7 @@ function handleResize() {
 <style scoped>
 .layout {
   height: 100vh;
+  height: 100dvh;
   min-width: 0;
 }
 
@@ -143,17 +132,21 @@ function handleResize() {
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
-.menu {
-  border-right: none;
-  background: transparent;
-  --el-menu-bg-color: transparent;
-  --el-menu-text-color: #c0c4cc;
-  --el-menu-hover-bg-color: rgba(255, 255, 255, 0.08);
-  --el-menu-active-color: #409eff;
+.drawer-brand {
+  height: 56px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-weight: 700;
+  font-size: 18px;
+  letter-spacing: 0.5px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
-.menu :deep(.el-menu-item.is-active) {
-  background: rgba(64, 158, 255, 0.15);
+:global(.mobile-drawer .el-drawer__body) {
+  padding: 0;
+  background: #1f2d3d;
 }
 
 .header {

@@ -8,7 +8,7 @@
         </span>
       </template>
       <el-table :data="topBottom.classes" border size="small">
-        <el-table-column prop="class" label="班级" width="100" fixed />
+        <el-table-column prop="class" label="班级" :width="isMobile ? 80 : 100" :fixed="!isMobile" />
         <el-table-column prop="eligible" label="齐全人数" width="90" />
         <el-table-column label="优秀生人数" width="100">
           <template #default="{ row }">{{ row.top_count }}</template>
@@ -31,7 +31,7 @@
     <el-card v-if="rankBands" class="block">
       <template #header>名次段人数</template>
       <el-table :data="rankBands.classes" border size="small">
-        <el-table-column prop="class" label="班级" width="100" fixed />
+        <el-table-column prop="class" label="班级" :width="isMobile ? 80 : 100" :fixed="!isMobile" />
         <el-table-column prop="eligible" label="齐全人数" width="90" />
         <el-table-column
           v-for="band in rankBands.bands"
@@ -56,7 +56,7 @@
       <template #header>分数段按班分布</template>
       <div ref="segmentRef" class="chart"></div>
       <el-table :data="classSegments.classes" border size="small" class="table-scroll">
-        <el-table-column prop="class" label="班级" width="100" fixed />
+        <el-table-column prop="class" label="班级" :width="isMobile ? 80 : 100" :fixed="!isMobile" />
         <el-table-column prop="eligible" label="齐全人数" width="90" />
         <el-table-column
           v-for="segment in classSegments.segments"
@@ -95,7 +95,7 @@
       </template>
       <template v-else>
         <el-table :data="balance.classes" border size="small">
-          <el-table-column prop="class" label="班级" width="100" fixed />
+          <el-table-column prop="class" label="班级" :width="isMobile ? 80 : 100" :fixed="!isMobile" />
           <el-table-column prop="eligible" label="齐全人数" width="90" />
           <el-table-column label="平均偏科指数" width="140">
             <template #default="{ row }">{{ fixed(row.avg_std, 3) }}</template>
@@ -119,7 +119,7 @@
         size="small"
         class="table-scroll"
       >
-        <el-table-column prop="class" label="班级" width="100" fixed />
+        <el-table-column prop="class" label="班级" :width="isMobile ? 80 : 100" :fixed="!isMobile" />
         <el-table-column
           v-for="subject in dispersion.subjects"
           :key="subject"
@@ -193,7 +193,7 @@
           {{ pct(criticalTotal.ratio) }}，±{{ criticalTotal.margin }} 分）
         </h4>
         <el-table :data="criticalTotal.classes" border size="small">
-          <el-table-column prop="class" label="班级" width="100" fixed />
+          <el-table-column prop="class" label="班级" :width="isMobile ? 80 : 100" :fixed="!isMobile" />
           <el-table-column prop="eligible" label="齐全人数" width="90" />
           <el-table-column prop="count" label="临界人数" width="90" />
           <el-table-column label="占比" width="90">
@@ -225,7 +225,7 @@
           }}）
         </h4>
         <el-table :data="criticalSubjectRows.classes" border size="small">
-          <el-table-column prop="class" label="班级" width="100" fixed />
+          <el-table-column prop="class" label="班级" :width="isMobile ? 80 : 100" :fixed="!isMobile" />
           <el-table-column prop="participants" label="有效人数" width="90" />
           <el-table-column prop="count" label="临界人数" width="90" />
           <el-table-column label="占比" width="90">
@@ -290,7 +290,7 @@
 
       <template v-if="cutoffView === 'total'">
         <el-table v-if="currentCutoff" :data="currentCutoff.classes" border size="small">
-          <el-table-column prop="class" label="班级" width="100" fixed />
+          <el-table-column prop="class" label="班级" :width="isMobile ? 80 : 100" :fixed="!isMobile" />
           <el-table-column prop="eligible" label="齐全人数" width="90" />
           <el-table-column
             :label="currentCutoff.mode === 'above' ? '上线人数' : '过差人数'"
@@ -325,7 +325,7 @@
           border
           size="small"
         >
-          <el-table-column prop="class" label="班级" width="100" fixed />
+          <el-table-column prop="class" label="班级" :width="isMobile ? 80 : 100" :fixed="!isMobile" />
           <el-table-column label="有效人数" width="90">
             <template #default="{ row }">{{ row.subjects[cutoffSubject]?.participants ?? 0 }}</template>
           </el-table-column>
@@ -359,7 +359,7 @@
           border
           size="small"
         >
-          <el-table-column prop="class" label="班级" width="100" fixed />
+          <el-table-column prop="class" label="班级" :width="isMobile ? 80 : 100" :fixed="!isMobile" />
           <el-table-column prop="eligible" label="齐全人数" width="90" />
           <el-table-column
             :label="currentCutoff.mode === 'above' ? '双上线人数' : '双过差人数'"
@@ -399,6 +399,8 @@ const props = defineProps<{
   gradeBenchmarks: boolean
   scopeType: 'grade' | 'class'
 }>()
+
+const isMobile = ref(window.innerWidth < 768)
 
 const analytics = computed(() => props.data.analytics)
 const topBottom = computed(() => analytics.value.top_bottom)
@@ -507,6 +509,7 @@ function renderSegmentChart() {
 }
 
 function handleResize() {
+  isMobile.value = window.innerWidth < 768
   segmentChart.value?.resize()
 }
 
@@ -605,5 +608,20 @@ onBeforeUnmount(() => {
   font-size: 26px;
   font-weight: 600;
   margin-bottom: 4px;
+}
+
+@media (max-width: 640px) {
+  .chart {
+    height: 280px;
+  }
+
+  .toolbar :deep(.el-select) {
+    width: 100% !important;
+  }
+
+  .sub-title {
+    font-size: 13px;
+    line-height: 1.6;
+  }
 }
 </style>
