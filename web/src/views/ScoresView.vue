@@ -76,11 +76,16 @@
         :data="rows"
         border
         stripe
-        height="calc(100vh - 250px)"
+        :height="isMobile ? 'calc(100dvh - 300px)' : 'calc(100vh - 250px)'"
         empty-text="暂无学生数据"
       >
-        <el-table-column prop="student_no" label="考号" width="110" fixed />
-        <el-table-column prop="name" label="姓名" width="100" fixed />
+        <el-table-column
+          prop="student_no"
+          label="考号"
+          :width="isMobile ? 90 : 110"
+          :fixed="!isMobile"
+        />
+        <el-table-column prop="name" label="姓名" :width="isMobile ? 80 : 100" fixed />
         <el-table-column
           v-for="sub in subjects"
           :key="sub.public_id"
@@ -119,6 +124,7 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vu
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { examApi, metaApi } from '../api'
 import ExamFormDialog from '../components/ExamFormDialog.vue'
+import { useIsMobile } from '../composables/useIsMobile'
 import { examTypeLabel } from '../examTypes'
 import { useAuthStore } from '../stores/auth'
 import type { ClassItem, ExamDetail, ExamInfo, ExamSubject, Student } from '../types'
@@ -126,6 +132,7 @@ import type { ClassItem, ExamDetail, ExamInfo, ExamSubject, Student } from '../t
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
+const isMobile = useIsMobile()
 const canEnter = computed(() => auth.can('enter_scores'))
 const canManageExams = computed(() => auth.can('create_exam'))
 

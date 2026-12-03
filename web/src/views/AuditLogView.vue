@@ -193,4 +193,34 @@ pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+@media (max-width: 768px) {
+  :deep(.el-form--inline) {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  :deep(.el-form--inline .el-form-item) {
+    display: flex;
+    margin-right: 0;
+  }
+
+  :deep(.el-form--inline .el-form-item__content) {
+    flex: 1;
+    min-width: 0;
+  }
+
+  :deep(.el-date-editor) {
+    width: 100% !important;
+  }
+
+  .action-filter {
+    width: 100% !important;
+  }
+
+  .audit-pagination {
+    justify-content: flex-start;
+  }
+}
 </style>

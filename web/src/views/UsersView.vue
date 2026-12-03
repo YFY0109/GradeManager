@@ -14,7 +14,12 @@
     </div>
 
     <el-table v-loading="loading" :data="users" border stripe>
-      <el-table-column prop="username" label="用户名" width="130" fixed />
+      <el-table-column
+        prop="username"
+        label="用户名"
+        :width="isMobile ? 100 : 130"
+        :fixed="!isMobile"
+      />
       <el-table-column prop="display_name" label="姓名" width="110" />
       <el-table-column label="角色" min-width="160">
         <template #default="{ row }">
@@ -54,7 +59,11 @@
       <el-table-column label="最后登录" width="180">
         <template #default="{ row }">{{ formatTime(row.last_login_at) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="160" fixed="right">
+      <el-table-column
+        label="操作"
+        :width="isMobile ? 130 : 160"
+        :fixed="isMobile ? false : 'right'"
+      >
         <template #default="{ row }">
           <el-button v-if="canManageAdmin || !isAdministrator(row)" link type="primary" @click="openEdit(row)">编辑</el-button>
           <el-button
@@ -210,6 +219,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { metaApi, roleApi, userApi } from '../api'
 import { useAuthStore } from '../stores/auth'
 import RoleManager from '../components/RoleManager.vue'
+import { useIsMobile } from '../composables/useIsMobile'
 import {
   CAP_GROUPS,
   emptyPermissions,
@@ -220,6 +230,7 @@ import {
 import type { ClassItem, RoleItem, Subject, UserItem } from '../types'
 
 const auth = useAuthStore()
+const isMobile = useIsMobile()
 const canManageRoles = computed(() => auth.can('manage_roles'))
 const canManageAdmin = computed(() => (auth.user?.role_codes ?? [auth.user?.role]).includes('admin'))
 const editingSelf = computed(

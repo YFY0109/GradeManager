@@ -27,7 +27,11 @@
       <el-table-column prop="exam_count" label="考试配置" width="100" />
       <el-table-column prop="score_count" label="成绩记录" width="100" />
       <el-table-column prop="user_count" label="用户授权" width="100" />
-      <el-table-column label="操作" width="150" fixed="right">
+      <el-table-column
+        label="操作"
+        :width="isMobile ? 120 : 150"
+        :fixed="isMobile ? false : 'right'"
+      >
         <template #default="{ row }">
           <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
           <el-tooltip
@@ -97,9 +101,11 @@
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { subjectApi } from '../api'
+import { useIsMobile } from '../composables/useIsMobile'
 import type { SubjectManage } from '../types'
 
 const emit = defineEmits<{ (e: 'changed'): void }>()
+const isMobile = useIsMobile()
 
 const MONTHLY_SUBJECTS = ['语文', '数学', '英语', '物理', '化学']
 

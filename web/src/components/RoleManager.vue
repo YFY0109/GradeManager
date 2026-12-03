@@ -25,7 +25,11 @@
           </span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="150" fixed="right">
+      <el-table-column
+        label="操作"
+        :width="isMobile ? 120 : 150"
+        :fixed="isMobile ? false : 'right'"
+      >
         <template #default="{ row }">
           <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
           <el-button
@@ -94,6 +98,7 @@
 import { onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { roleApi } from '../api'
+import { useIsMobile } from '../composables/useIsMobile'
 import {
   CAP_GROUPS,
   CAP_ITEMS,
@@ -105,6 +110,7 @@ import {
 import type { RoleItem } from '../types'
 
 const emit = defineEmits<{ (e: 'changed'): void }>()
+const isMobile = useIsMobile()
 
 const CAP_LABELS: Record<string, string> = {}
 for (const item of CAP_ITEMS) CAP_LABELS[item.key] = item.label

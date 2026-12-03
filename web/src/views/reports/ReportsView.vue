@@ -34,7 +34,11 @@
         <template #default="{ row }">{{ row.exam_date || '—' }}</template>
       </el-table-column>
       <el-table-column prop="score_rows" label="成绩条数" width="110" />
-      <el-table-column label="操作" width="140" fixed="right">
+      <el-table-column
+        label="操作"
+        :width="isMobile ? 110 : 140"
+        :fixed="isMobile ? false : 'right'"
+      >
         <template #default="{ row }">
           <el-button link type="primary" @click="open(row)">
             打开报告
@@ -49,9 +53,11 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { examApi } from '../../api'
+import { useIsMobile } from '../../composables/useIsMobile'
 import type { Exam } from '../../types'
 
 const router = useRouter()
+const isMobile = useIsMobile()
 const exams = ref<Exam[]>([])
 const keyword = ref('')
 const typeFilter = ref('')
